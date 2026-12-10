@@ -346,7 +346,9 @@ async fn run_pipeline(state: &AppState, batch: &Batch, shots: &[crate::db::Shot]
                 r.card.start_time = fmt_clock(ev_start);
             }
             if r.end_ts > ev_end + 60 {
-                log::info!("clamping card '{}' end {} to evidence end {}", r.card.title, r.card.end_time, fmt_clock(ev_end));
+                // Never log the title: it is screen content. The length says which card without exposing it.
+                let title_len = r.card.title.chars().count();
+                log::info!("clamping a card (title of {title_len} characters) end {} to evidence end {}", r.card.end_time, fmt_clock(ev_end));
                 r.end_ts = ev_end;
                 r.card.end_time = fmt_clock(ev_end);
             }
@@ -573,6 +575,38 @@ pub fn request_retry(state: &AppState, batch_id: i64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A log line must never carry a card's title or summary (screen content). Guards the
+    /// "clamping card" line that once did.
+    #[test]
+    fn log_lines_do_not_name_card_titles_or_summaries() {
+        let src = include_str!("analysis.rs");
+        let production = &src[..src.find("#[cfg(test)]").unwrap()];
+        assert_eq!(log_call_naming_card_text(production), None);
+    }
+
+    /// The first log call in `src` that names `.title` or `.summary`. The whole call counts, up to
+    /// its closing `;`, so arguments on a continuation line are seen too.
+    fn log_call_naming_card_text(src: &str) -> Option<String> {
+        let mut rest = src;
+        while let Some(i) = rest.find("log::") {
+            let call = &rest[i..];
+            let call = &call[..call.find(';').unwrap_or(call.len())];
+            if call.contains(".title") || call.contains(".summary") {
+                return Some(call.to_string());
+            }
+            rest = &rest[i + "log::".len()..];
+        }
+        None
+    }
+
+    /// The guard fails on a leak whose argument is on a continuation line (synthetic source text).
+    #[test]
+    fn the_log_guard_sees_arguments_on_a_continuation_line() {
+        let leaky = "log::warn!(\n    \"clamping card {}\",\n    card.title\n);";
+        assert!(log_call_naming_card_text(leaky).is_some());
+        assert!(log_call_naming_card_text("log::warn!(\"clamping card {}\", card.id);").is_none());
+    }
     use crate::config::{Paths, ProviderKind};
     use crate::db::SKIP_IDLE;
 
@@ -953,6 +987,48 @@ mod rewrite_tests {
         // Each piece's step-by-step log holds only its own observations.
         let after = live(&st).into_iter().find(|c| c.start_ts == t0 + 1810).unwrap();
         assert!(after.detailed_summary.contains("planning again") && !after.detailed_summary.contains("Teams call"), "{}", after.detailed_summary);
+    }
+
+    /// The model sees observations from before the window and repeats a card that is already
+    /// stored there (synthetic data). That card used to be written a second time (same range,
+    /// a duplicate on every later batch) or overlapped the stored card by a minute or two; the
+    /// timeline then summed to more than a day. The repeat is cut away and the stored card stays.
+    #[tokio::test]
+    async fn card_repeated_from_before_the_window_is_not_stored_twice() {
+        let (d, st) = state();
+        let t0 = base();
+        // Earlier card, entirely before the window of the last batch (window = batch end - 45 min).
+        let b1 = batch(&st, d.path(), t0, 0);
+        let early = put(&st, b1, act("Early card", t0, t0 + 600), t0, t0 + 600);
+        // A long observation reaches from before that card into the window.
+        st.db.insert_observations(b1, &obs(t0, t0 + 1000, "early work"), None).unwrap();
+        let b2 = batch(&st, d.path(), t0 + 910, 0);
+        put(&st, b2, act("Middle card", t0 + 900, t0 + 1800), t0 + 900, t0 + 1800);
+        st.db.insert_observations(b2, &obs(t0 + 1000, t0 + 1800, "middle work"), None).unwrap();
+        let b3 = batch(&st, d.path(), t0 + 2500, 0);
+        let bt = st.db.batch(b3).unwrap().unwrap();
+        assert!(bt.end_ts - 2700 > t0 + 600, "the early card lies before the window");
+        let end = bt.end_ts;
+        let (url, _) = server(
+            vec![
+                segments("later work"),
+                // The model repeats the early card (and starts the next one a minute early).
+                cards_reply(&[("Early card again", t0, t0 + 600), ("Middle card", t0 + 840, end)]),
+            ],
+            Box::new(|_| {}),
+        );
+        use_server(&st, &url);
+        assert!(process_batch(&st, &bt).await.unwrap());
+        let mut cards = live(&st);
+        cards.sort_by_key(|c| c.start_ts);
+        assert!(cards.iter().any(|c| c.id == early), "the stored card stays");
+        assert_eq!(cards.iter().filter(|c| c.title.starts_with("Early card")).count(), 1, "no second card for the same range: {cards:?}");
+        for w in cards.windows(2) {
+            assert!(w[0].end_ts <= w[1].start_ts, "cards overlap: {cards:?}");
+        }
+        let total: i64 = cards.iter().map(|c| c.end_ts - c.start_ts).sum();
+        let (first, last) = (cards.first().unwrap().start_ts, cards.last().unwrap().end_ts);
+        assert!(total <= last - first, "tracked time exceeds the span it lies in");
     }
 
     /// A card deleted while its window is rewritten is not brought back by the model's output,

@@ -353,15 +353,34 @@ pub fn search(conn: &Connection, text: &str, range: Option<(i64, i64)>, limit: u
     )
 }
 
-/// Minutes per category, System left out, largest first.
-pub fn category_totals(activities: &[Activity]) -> Vec<(String, i64)> {
-    let mut totals: BTreeMap<String, i64> = BTreeMap::new();
-    for a in activities.iter().filter(|a| a.category != SYSTEM_CATEGORY) {
-        *totals.entry(a.category.clone()).or_default() += a.duration_minutes();
+/// Minutes per category inside [from, to), System left out, largest first.
+///
+/// A card counts only for the part inside the range (a card that started before `from` or runs
+/// past `to` is cut), and time that more than one card covers counts once, for the earlier card.
+/// So a range never adds up to more than its own length, whatever the cards look like (cards
+/// stored by earlier versions can overlap). Seconds are summed per category and turned
+/// into whole minutes at the end.
+pub fn category_totals(activities: &[Activity], from: i64, to: i64) -> Vec<(String, i64)> {
+    let mut cards: Vec<&Activity> = activities.iter().filter(|a| a.category != SYSTEM_CATEGORY).collect();
+    cards.sort_by_key(|a| (a.start, a.record_id));
+    let mut secs: BTreeMap<String, i64> = BTreeMap::new();
+    let mut covered = from;
+    for a in cards {
+        let (s, e) = (a.start.max(covered), a.end.min(to));
+        if e > s {
+            *secs.entry(a.category.clone()).or_default() += e - s;
+            covered = e;
+        }
     }
+    let totals: BTreeMap<String, i64> = secs.into_iter().map(|(k, v)| (k, v / 60)).collect();
     let mut v: Vec<(String, i64)> = totals.into_iter().collect();
     v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     v
+}
+
+/// Minutes in `totals` that are not the Idle category (`tracked_minutes` counts Idle too).
+pub fn active_minutes(totals: &[(String, i64)], idle: &str) -> i64 {
+    totals.iter().filter(|(name, _)| !name.eq_ignore_ascii_case(idle)).map(|(_, m)| m).sum()
 }
 
 pub fn categories_json(totals: &[(String, i64)]) -> (i64, Value) {
@@ -412,14 +431,16 @@ pub fn timeline_envelope(activities: &[Activity], day: &str, detailed: bool, hin
 }
 
 /// Totals for a range too long to list (Dayflow's renderRangeAggregate, JSON form).
-pub fn range_aggregate_json(activities: &[Activity], from: &str, to: &str, days: i64) -> Value {
-    let (tracked, cats) = categories_json(&category_totals(activities));
+pub fn range_aggregate_json(activities: &[Activity], from: &str, to: &str, days: i64, window: (i64, i64), idle: &str) -> Value {
+    let totals = category_totals(activities, window.0, window.1);
+    let (tracked, cats) = categories_json(&totals);
     json!({
         "range": {"from": from, "to": to, "days": days},
         "granularity": "aggregate",
         "cards_omitted": activities.len(),
         "reason": format!("Range exceeds {MAX_RANGE_DAYS_FOR_ACTIVITIES} days. Returning totals instead of individual activities."),
         "tracked_minutes": tracked,
+        "active_minutes": active_minutes(&totals, idle),
         "categories": cats,
         "hint": format!("Request {MAX_RANGE_DAYS_FOR_ACTIVITIES} days or fewer to get individual activities."),
     })
@@ -514,23 +535,56 @@ pub struct DayRow {
     pub day: String,
     pub activities: i64,
     pub tracked_minutes: i64,
+    /// `tracked_minutes` without the Idle category.
+    pub active_minutes: i64,
 }
 
-/// Days that have activities (System cards left out), newest first.
-pub fn list_days(conn: &Connection, limit: usize) -> QResult<Vec<DayRow>> {
+/// Days that have activities (System cards left out), newest first, plus days that only have
+/// time from a card running past 4 AM. `tracked_minutes` is the time of the day's window that
+/// cards cover (see `category_totals`), at most 24 hours.
+pub fn list_days(conn: &Connection, limit: usize, idle: &str) -> QResult<Vec<DayRow>> {
     let mut st = conn.prepare(
-        "SELECT day, COUNT(*), COALESCE(SUM(MAX(end_ts - start_ts, 0) / 60), 0) FROM timeline_cards
-         WHERE is_deleted = 0 AND category != 'System' GROUP BY day ORDER BY day DESC LIMIT ?1",
+        "SELECT day, COUNT(*), MAX(end_ts) FROM timeline_cards
+         WHERE is_deleted = 0 AND category != 'System' GROUP BY day",
     )?;
-    let rows = st
-        .query_map([limit as i64], |r| Ok(DayRow { day: r.get(0)?, activities: r.get(1)?, tracked_minutes: r.get(2)? }))?
+    let own = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    // A card that runs past the 4 AM boundary also puts tracked time on the following day(s),
+    // so those days are listed too, with the activity count of their own cards (possibly 0).
+    let mut counts: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for (day, n, last_end) in own {
+        let mut next = day_window(&day).ok();
+        *counts.entry(day).or_default() += n;
+        for _ in 0..7 {
+            match next.take() {
+                Some(w) if last_end > w.end => {
+                    let following = logical_day(w.end);
+                    counts.entry(following.clone()).or_default();
+                    next = day_window(&following).ok();
+                }
+                _ => break,
+            }
+        }
+    }
+    let days: Vec<(String, i64)> = counts.into_iter().rev().take(limit).collect();
+    let mut rows = Vec::with_capacity(days.len());
+    for (day, activities) in days {
+        let (tracked_minutes, active) = match day_window(&day) {
+            Ok(w) => {
+                let totals = category_totals(&fetch_range(conn, w.start, w.end)?, w.start, w.end);
+                (totals.iter().map(|t| t.1).sum(), active_minutes(&totals, idle))
+            }
+            Err(_) => (0, 0),
+        };
+        rows.push(DayRow { day, activities, tracked_minutes, active_minutes: active });
+    }
     Ok(rows)
 }
 
 pub fn days_json(rows: &[DayRow]) -> Value {
     json!({
-        "days": rows.iter().map(|d| json!({"date": d.day, "activities": d.activities, "tracked_minutes": d.tracked_minutes})).collect::<Vec<_>>(),
+        "days": rows.iter().map(|d| json!({"date": d.day, "activities": d.activities, "tracked_minutes": d.tracked_minutes, "active_minutes": d.active_minutes})).collect::<Vec<_>>(),
         "day_boundary_hour": DAY_START_HOUR,
     })
 }
@@ -711,10 +765,53 @@ mod tests {
         assert_eq!(days_between(&a, &b), 2);
         let all = fetch_range(&c, a.start, b.end).unwrap();
         assert_eq!(all.len(), 5);
-        let totals = category_totals(&all);
+        let totals = category_totals(&all, a.start, b.end);
         assert_eq!(totals, vec![("Work".to_string(), 60 + 45 + 60), ("Personal".to_string(), 30)]);
         assert!(range_windows(&f.day, "2026-03-10").is_err());
         assert!(day_window("11/03/2026").is_err());
+    }
+
+    /// A day never adds up to more than 24 hours: a card from the day before counts only for the
+    /// part inside, and repeated or overlapping cards count their time once (synthetic cards).
+    #[test]
+    fn totals_stay_inside_the_range_and_count_overlap_once() {
+        let card = |id: i64, s: i64, e: i64, cat: &str| Activity {
+            record_id: id,
+            day: String::new(),
+            start: s,
+            end: e,
+            title: String::new(),
+            summary: String::new(),
+            detailed_summary: String::new(),
+            category: cat.into(),
+            subcategory: String::new(),
+            apps: vec![],
+            distraction_count: 0,
+        };
+        let (from, to) = (1_000_000, 1_000_000 + 86_400);
+        let m = 60;
+        let cards = vec![
+            card(1, from - 300 * m, from + 100 * m, "Work"),   // began 300 min before the day
+            card(2, from + 100 * m, from + 700 * m, "Work"),
+            card(3, from + 700 * m, from + 710 * m, "Idle"),
+            card(4, from + 700 * m, from + 710 * m, "Idle"),    // the same range again
+            card(5, from + 700 * m, from + 710 * m, "Idle"),    // and again
+            card(6, from + 709 * m, from + 1000 * m, "Work"),   // overlaps the Idle card by a minute
+            card(7, from + 1000 * m, to + 200 * m, "Work"),     // runs 200 min into the next day
+            card(8, from + 5 * m, from + 6 * m, "System"),      // a failed-batch card is no time
+        ];
+        let totals = category_totals(&cards, from, to);
+        assert_eq!(totals, vec![("Work".to_string(), 1430), ("Idle".to_string(), 10)]);
+        assert_eq!(totals.iter().map(|t| t.1).sum::<i64>(), 1440);
+        // active_minutes is tracked time without the Idle category (matched by name, any case).
+        assert_eq!(active_minutes(&totals, "Idle"), 1430);
+        assert_eq!(active_minutes(&totals, "idle"), 1430);
+        assert_eq!(active_minutes(&totals, "Away"), 1440);
+        assert_eq!(active_minutes(&[], "Idle"), 0);
+        // Nothing but overlapping copies of one range.
+        let copies: Vec<Activity> = (1..=4).map(|i| card(i, from, from + 600 * m, "Idle")).collect();
+        assert_eq!(category_totals(&copies, from, to), vec![("Idle".to_string(), 600)]);
+        assert!(category_totals(&[], from, to).is_empty());
     }
 
     #[test]
@@ -768,8 +865,8 @@ mod tests {
         let first = fetch_activity(&c, f.ids[0]).unwrap().unwrap();
         let obs = fetch_observations(&c, &first).unwrap();
         assert_eq!(obs.iter().map(|o| o.text.as_str()).collect::<Vec<_>>(), ["Editing parser.rs in VS Code.", "Running cargo test."]);
-        let days = list_days(&c, 30).unwrap();
-        assert_eq!(days[0], DayRow { day: f.day.clone(), activities: 3, tracked_minutes: 135 });
+        let days = list_days(&c, 30, "Idle").unwrap();
+        assert_eq!(days[0], DayRow { day: f.day.clone(), activities: 3, tracked_minutes: 135, active_minutes: 135 });
         assert_eq!(days[1].day, "2026-03-10");
         let st = fetch_status(&c).unwrap();
         assert_eq!(st.last_capture_at, Some(at(f.day_start, 1, 1)));
@@ -787,6 +884,36 @@ mod tests {
         assert!(!f.source.edits_enabled());
         std::fs::write(f.dir.path().join("settings.json"), r#"{"allowAgentEdits":true}"#).unwrap();
         assert!(f.source.edits_enabled());
+    }
+
+    /// A day whose own cards are all System still has tracked time when a card from the day
+    /// before runs past 4 AM; list_days lists it, like the CLI day view shows it.
+    #[test]
+    fn list_days_includes_a_day_that_only_has_spilled_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DB_FILE);
+        drop(crate::db::Db::open(&path).unwrap());
+        let w = day_window("2026-03-12").unwrap();
+        let next = day_window("2026-03-13").unwrap();
+        assert_eq!(w.end, next.start);
+        {
+            let c = Connection::open(&path).unwrap();
+            let put = |s: i64, e: i64, day: &str, cat: &str| {
+                c.execute(
+                    "INSERT INTO timeline_cards (start, end, start_ts, end_ts, day, title, summary, category) VALUES ('', '', ?1, ?2, ?3, 'card', '', ?4)",
+                    rusqlite::params![s, e, day, cat],
+                )
+                .unwrap();
+            };
+            put(w.end - 3600, w.end + 7200, "2026-03-12", "Work"); // 1 h before the boundary, 2 h after
+            put(next.start + 5 * 3600, next.start + 6 * 3600, "2026-03-13", "System");
+        }
+        let c = Source::from_dir(dir.path().to_path_buf()).open().unwrap();
+        let days = list_days(&c, 10, "Idle").unwrap();
+        assert_eq!(days.iter().map(|d| d.day.as_str()).collect::<Vec<_>>(), ["2026-03-13", "2026-03-12"]);
+        assert_eq!(days[0], DayRow { day: "2026-03-13".into(), activities: 0, tracked_minutes: 120, active_minutes: 120 });
+        assert_eq!(days[1].activities, 1);
+        assert_eq!(list_days(&c, 1, "Idle").unwrap().len(), 1);
     }
 
     #[test]
