@@ -557,12 +557,18 @@ fn search_cards(ctx: &ToolContext, args: &Value) -> R {
 fn category_totals(cards: &[StoredCard], from: i64, to: i64) -> (i64, Vec<(String, i64)>) {
     let mut secs: HashMap<String, i64> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
-    for c in cards.iter().filter(|c| !is_failed(c)) {
-        let s = c.start_ts.max(from);
+    // Cards stored by earlier versions can overlap: every second counts once (the same rule as
+    // `category_totals` in the MCP queries), so a day never adds up to more than its length.
+    let mut sorted: Vec<&StoredCard> = cards.iter().filter(|c| !is_failed(c)).collect();
+    sorted.sort_by_key(|c| (c.start_ts, c.id));
+    let mut covered = from;
+    for c in sorted {
+        let s = c.start_ts.max(covered);
         let e = c.end_ts.min(to);
         if e <= s {
             continue;
         }
+        covered = e;
         if !secs.contains_key(&c.category) {
             order.push(c.category.clone());
         }
@@ -910,6 +916,27 @@ pub(crate) mod tests {
         // A range ending on the 15th clips nothing in.
         let none = parse(&execute(&c, "timeByCategory", &json!({"startDate": "2026-10-14", "endDate": "2026-10-15"})));
         assert_eq!(none["totalMinutes"], 0);
+    }
+
+    /// Duplicate and overlapping cards stored before the totals fix count their time once, so the
+    /// in-app chat total matches the MCP totals (synthetic cards).
+    #[test]
+    fn time_by_category_counts_overlapping_cards_once() {
+        let db = Db::memory();
+        let base = ts(16, 9, 0);
+        db.insert_screenshot(base, "", 0, 0, Some("Code.exe"), Some("main.rs - daytrace"), None, None).unwrap();
+        let shots = db.unbatched_screenshots(0).unwrap();
+        let b = db.create_batch(&shots).unwrap();
+        let cards = vec![
+            card("Same card", "Work", ts(16, 9, 0), ts(16, 10, 0), "one"),
+            card("Same card", "Work", ts(16, 9, 0), ts(16, 10, 0), "one"),
+            card("Overlap", "Work", ts(16, 9, 30), ts(16, 10, 30), "two"),
+        ];
+        db.replace_cards_in_range(ts(16, 4, 0), ts(17, 4, 0), &cards, b, false).unwrap();
+        let c = ToolContext { db, capture_interval_secs: 10, idle_category: "Idle".into() };
+        let v = parse(&execute(&c, "timeByCategory", &json!({"date": "2026-10-16", "groupByDay": true})));
+        assert_eq!(v["totalMinutes"], 90, "{v}");
+        assert_eq!(v["categories"][0]["minutes"], 90, "{v}");
     }
 
     #[test]

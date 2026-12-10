@@ -357,10 +357,12 @@ impl Server {
         let (Some(from), Some(to)) = (str_arg(args, "from"), str_arg(args, "to")) else { return Err(bad()) };
         let (f, t) = q::range_windows(&from, &to).map_err(|_| bad())?;
         let activities = q::fetch_range(&self.source.open()?, f.start, t.end)?;
-        let (tracked, cats) = q::categories_json(&q::category_totals(&activities));
+        let totals = q::category_totals(&activities, f.start, t.end);
+        let (tracked, cats) = q::categories_json(&totals);
         Ok(json!({
             "range": {"from": f.day, "to": t.day},
             "tracked_minutes": tracked,
+            "active_minutes": q::active_minutes(&totals, &self.source.idle_category()),
             "categories": cats,
             "hint": "For individual activities, call get_timeline for a specific day.",
         }))
@@ -370,8 +372,20 @@ impl Server {
         let (from, to) = (str_arg(args, "from"), str_arg(args, "to"));
         if from.is_none() && to.is_none() {
             let w = Self::day_arg(args)?;
-            let activities = q::fetch_day(&self.source.open()?, &w)?;
-            return Ok(q::timeline_envelope(&activities, &w.day, false, TIMELINE_HINT));
+            let conn = self.source.open()?;
+            let activities = q::fetch_day(&conn, &w)?;
+            let mut envelope = q::timeline_envelope(&activities, &w.day, false, TIMELINE_HINT);
+            if activities.is_empty() {
+                // No card starts on this day, but a card from the day before can run past 4 AM into
+                // it; `list_days` lists the day with that time, so say so here too.
+                let totals = q::category_totals(&q::fetch_range(&conn, w.start, w.end)?, w.start, w.end);
+                let (tracked, _) = q::categories_json(&totals);
+                if tracked > 0 {
+                    envelope["tracked_minutes"] = json!(tracked);
+                    envelope["note"] = json!("No activity starts on this day. The tracked time comes from an activity that began before 4:00 AM; get_time_breakdown has the categories.");
+                }
+            }
+            return Ok(envelope);
         }
         if str_arg(args, "date").is_some() {
             return Err(QueryError::Invalid("Provide either date or from and to, not both.".into()));
@@ -380,7 +394,7 @@ impl Server {
         let days = q::days_between(&f, &t);
         let activities = q::fetch_range(&self.source.open()?, f.start, t.end)?;
         if days > q::MAX_RANGE_DAYS_FOR_ACTIVITIES {
-            return Ok(q::range_aggregate_json(&activities, &f.day, &t.day, days));
+            return Ok(q::range_aggregate_json(&activities, &f.day, &t.day, days, (f.start, t.end), &self.source.idle_category()));
         }
         Ok(json!({
             "from": f.day,
@@ -444,7 +458,7 @@ impl Server {
 
     fn days(&self, args: &Value) -> q::QResult<Value> {
         let limit = int_arg(args, "limit").unwrap_or(30).clamp(1, 365) as usize;
-        Ok(q::days_json(&q::list_days(&self.source.open()?, limit)?))
+        Ok(q::days_json(&q::list_days(&self.source.open()?, limit, &self.source.idle_category())?))
     }
 
     /// Reads requests until stdin closes.
@@ -471,13 +485,14 @@ impl Server {
 pub fn weekly_json(source: &Source, w: &q::DayWindow) -> q::QResult<Value> {
     let (start, end) = q::week_window(w)?;
     let activities = q::fetch_range(&source.open()?, start, end)?;
-    let totals = q::category_totals(&activities);
+    let totals = q::category_totals(&activities, start, end);
     let focus = crate::features::insights::stats::focus_minutes(&totals, &source.categories());
     let (tracked, cats) = q::categories_json(&totals);
     Ok(json!({
         "week_start": q::iso(start),
         "week_end": q::iso(end),
         "tracked_minutes": tracked,
+        "active_minutes": q::active_minutes(&totals, &source.idle_category()),
         "focus_minutes": focus,
         "categories": cats,
     }))
@@ -621,6 +636,7 @@ mod tests {
 
         let weekly = sc(&call(&s, "get_weekly", json!({"date": f.day})));
         assert_eq!(weekly["tracked_minutes"], 195);
+        assert_eq!(weekly["active_minutes"], 195);
         assert_eq!(weekly["focus_minutes"], 195);
 
         let cats = sc(&call(&s, "list_categories", json!({})));
@@ -634,7 +650,7 @@ mod tests {
         assert_eq!(obs["observations"].as_array().unwrap().len(), 2);
 
         let days = sc(&call(&s, "list_days", json!({"limit": 1})));
-        assert_eq!(days["days"], json!([{"date": f.day, "activities": 3, "tracked_minutes": 135}]));
+        assert_eq!(days["days"], json!([{"date": f.day, "activities": 3, "tracked_minutes": 135, "active_minutes": 135}]));
 
         // Nothing returned anywhere names a private app or a screenshot path.
         for (name, args) in [
@@ -733,6 +749,33 @@ mod tests {
         assert!(r["structuredContent"]["error"].as_str().unwrap().starts_with("No category named \"Nope\"."));
         assert_eq!(call(&s, "get_status", json!({}))["structuredContent"]["app_running"], true);
         rt.shutdown_background();
+    }
+
+    /// A day with no card of its own that has time from a card running past 4 AM: `list_days`
+    /// lists it with that time, so `get_timeline` says so too (synthetic card).
+    #[test]
+    fn get_timeline_of_a_day_with_only_spilled_time_reports_the_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(q::DB_FILE);
+        drop(crate::db::Db::open(&path).unwrap());
+        let w = q::day_window("2026-03-12").unwrap();
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute(
+                "INSERT INTO timeline_cards (start, end, start_ts, end_ts, day, title, summary, category) VALUES ('', '', ?1, ?2, '2026-03-12', 'card', '', 'Work')",
+                rusqlite::params![w.end - 3600, w.end + 7200],
+            )
+            .unwrap();
+        }
+        let s = Server::new(Source::from_dir(dir.path().to_path_buf()));
+        let r = call(&s, "get_timeline", json!({"date": "2026-03-13"}));
+        let v = &r["structuredContent"];
+        assert_eq!(v["cards"].as_array().unwrap().len(), 0);
+        assert_eq!(v["tracked_minutes"], 120, "{v}");
+        assert!(v["note"].as_str().unwrap().contains("before 4:00 AM"), "{v}");
+        // A day with nothing at all has no such fields.
+        let none = call(&s, "get_timeline", json!({"date": "2026-03-20"}));
+        assert!(none["structuredContent"].get("tracked_minutes").is_none());
     }
 
     #[test]

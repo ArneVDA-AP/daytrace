@@ -368,7 +368,7 @@ pub fn usage(state: &AppState) -> Result<StorageUsage> {
         database_bytes: file_len(db) + file_len(&sidecar("-wal")) + file_len(&sidecar("-shm")),
         backups_bytes: backups.iter().map(|b| b.bytes).sum(),
         backups,
-        logs_bytes: file_len(&state.paths.root.join("daytrace.log")),
+        logs_bytes: ["daytrace.log", "daytrace.log.1", "daytrace.log.2"].iter().map(|n| file_len(&state.paths.root.join(n))).sum(),
         bytes_per_hour: observed_bytes_per_hour(&recent, since),
         average_day_bytes,
         health: backup::health(),

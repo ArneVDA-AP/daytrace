@@ -112,6 +112,10 @@ pub const SKIP_IDLE: &str = "idle";
 pub const SCREENSHOT_ROW_DAYS: i64 = 365;
 
 pub const SYSTEM_CATEGORY: &str = "System";
+/// How far beyond a window rewrite's span (seconds, each side) live cards still count as taken:
+/// new cards are cut around them (`commit_window_rewrite`). A day, more than any observation or
+/// model card reaches back.
+const REWRITE_MARGIN: i64 = 86_400;
 pub const ERROR_TITLE: &str = "Processing failed";
 
 /// Metadata key set on cards the user renamed or recategorized. Such cards are never rewritten
@@ -768,8 +772,9 @@ impl Db {
     ///
     /// Soft-deleted: the `sent` cards that are still live and still unedited, and this batch's
     /// own System (failed) cards in [from, to). `build` gets the spans the new cards must stay
-    /// out of: every other live non-System card in the window (Idle cards, cards the user edited,
-    /// also while the model ran) and the sent cards the user deleted meanwhile. `build` must not
+    /// out of: every other live non-System card in the window or within `REWRITE_MARGIN` of it
+    /// (Idle cards, cards the user edited, also while the model ran, and older cards the model
+    /// repeated from the observations before the window) and the sent cards the user deleted meanwhile. `build` must not
     /// use the database. When it returns no cards, nothing changes. `generated_by` is recorded in
     /// each new card's metadata.
     pub fn commit_window_rewrite(
@@ -783,12 +788,16 @@ impl Db {
     ) -> Result<usize> {
         let mut c = self.c();
         let tx = c.transaction()?;
+        // Live cards are read over a wider span than the window: a model card can reach before
+        // the window (it saw observations from before it) and would otherwise be written next to
+        // a card that is already there, duplicating or overlapping it. Cards outside the window
+        // are never rewritten, so they only ever land in `avoid`.
         let live: Vec<(i64, i64, i64, String, Option<i64>, String)> = {
             let mut st = tx.prepare(
                 "SELECT id, start_ts, end_ts, category, batch_id, coalesce(metadata, '') FROM timeline_cards WHERE is_deleted = 0
                  AND ((start_ts < ?1 AND end_ts > ?2) OR (start_ts >= ?2 AND start_ts < ?1))",
             )?;
-            st.query_map(params![to, from], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+            st.query_map(params![to + REWRITE_MARGIN, from - REWRITE_MARGIN], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
                 .collect::<rusqlite::Result<_>>()?
         };
         let sent_ids: std::collections::HashSet<i64> = sent.iter().map(|s| s.id).collect();

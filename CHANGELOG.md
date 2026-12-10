@@ -4,6 +4,19 @@ Each release has a `## <version>` section. When a version is tagged, rename "Unr
 number: the release workflow uses that section as the GitHub release notes, and Daytrace shows it
 in "What's new" after an update (from GitHub, or from this file when GitHub can't be reached).
 
+## Unreleased
+
+### New
+- `get_time_breakdown`, `get_weekly`, `list_days` and the CLI's JSON output report `active_minutes` next to `tracked_minutes`: tracked time without the Idle category. The meaning of `tracked_minutes` does not change in this entry; see "Fixed" for how its values are now computed.
+
+### Documented
+- `docs/privacy.md` says how much disk the 7 daily backups use (about seven times the size of the database) and how the log is limited.
+
+### Fixed
+- `daytrace.log` has a size limit: it rotates at 1 MB and keeps three files (`daytrace.log`, `.1`, `.2`) instead of growing without end. One log line no longer writes a card title.
+- Time totals in the AI tools (`get_time_breakdown`, `get_weekly`, `list_days`, the CLI) count only the part of a card inside the range asked for and count overlapping time once, so one day can no longer add up to more than 24 hours (a card that began the day before was counted in full, so a day could sum to more than 24 hours).
+- The timeline no longer stores a card twice, or over its neighbour, when the model repeats a card from before the 45-minute window: a day could add up to more than 24 hours, with the same Idle range on two or three cards. `scripts/cleanup-duplicate-cards.py` cleans up cards stored before this fix (dry run by default).
+
 ## 0.3.0
 
 ### New in the window

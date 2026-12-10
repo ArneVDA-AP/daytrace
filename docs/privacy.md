@@ -8,6 +8,12 @@ App icons next to app names are read from the programs on your PC. Sites get a l
 
 Every request is checked against a ceiling of 90k input tokens (Haiku bills 5× above 100k) and is not sent if it would exceed it. The Claude Code and Codex CLIs get the same check: when a batch's screenshots would not fit, fewer of them are sent, and when Daytrace asks the CLI to fix an answer it could not use, that request is not sent if it would go over the ceiling.
 
+Once a day Daytrace asks GitHub whether a new version exists (Settings → Updates and about turns the check off); with "Install updates automatically" on, it also downloads the installer from GitHub. No timeline data is sent in either request.
+
+Disk use of backups: Daytrace copies the database once a day and keeps the last 7 copies in the `backups` folder of the data folder. Each copy is as large as the database, so the 7 copies take about seven times the size of the database, next to the database itself. The database grows with the days recorded, and the backups grow with it. Settings → Storage shows the size of the database, the backups and the logs. One kind of copy is not in that count and is never deleted by Daytrace: `scripts/cleanup-duplicate-cards.py --apply` first writes a full copy of the database next to it, named `<database>.before-cleanup-<date>-<time>`. It holds the same timeline data (titles and summaries) as the database, so delete it yourself once you have checked the result.
+
+The log, `daytrace.log`, is limited to three files of about 1 MB (`daytrace.log`, `daytrace.log.1` and `daytrace.log.2`); the oldest lines are dropped. It holds events and errors. Daytrace no longer writes a card title in a normal log line, but an error line can quote part of a model's answer or a card the model proposed (for example when a card is rejected), so look through the log before you send it to someone.
+
 Known limit: Microsoft Store apps are reported under a shared host process, so they cannot be matched by the private-app list.
 
 [← Back to the README](../README.md)

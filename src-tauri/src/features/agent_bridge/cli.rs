@@ -318,11 +318,21 @@ fn bars(out: &mut Vec<String>, totals: &[(String, i64)], tracked: i64, dur_width
     }
 }
 
-fn render_timeline(acts: &[Activity], day: &q::DayWindow, detail: Detail) -> Vec<String> {
+fn render_timeline(acts: &[Activity], totals: &[(String, i64)], day: &q::DayWindow, detail: Detail) -> Vec<String> {
+    // Same totals as `list_days` and `get_time_breakdown`: clipped to the day, System left out, overlap once.
+    let tracked: i64 = totals.iter().map(|t| t.1).sum();
     if acts.is_empty() {
-        return vec![format!("No activities recorded for {}.", day.day)];
+        if tracked == 0 {
+            return vec![format!("No activities recorded for {}.", day.day)];
+        }
+        // No card starts on this day, but a card from the day before runs past 4 AM into it:
+        // `list_days` lists the day with that time, so the day view shows it too.
+        let mut out = vec![format!("{}  {} tracked", day_header(day.start), fmt_duration(tracked)), String::new()];
+        out.push("  No activity starts on this day. The time comes from an activity that began before 4:00 AM.".to_string());
+        out.push(String::new());
+        out.push(format!("  {}", totals.iter().map(|(n, m)| format!("{n} {}", fmt_duration(*m))).collect::<Vec<_>>().join(" · ")));
+        return out;
     }
-    let tracked: i64 = acts.iter().map(Activity::duration_minutes).sum();
     let mut out = vec![format!("{}  {} tracked", day_header(day.start), fmt_duration(tracked)), String::new()];
     let id_width = acts.iter().map(|a| a.record_id.to_string().len()).max().unwrap_or(4);
     for a in acts {
@@ -341,18 +351,12 @@ fn render_timeline(acts: &[Activity], day: &q::DayWindow, detail: Detail) -> Vec
         }
     }
     if detail == Detail::Compact {
-        let mut totals: Vec<(String, i64)> = vec![];
-        for a in acts {
-            match totals.iter_mut().find(|(n, _)| *n == a.category) {
-                Some(t) => t.1 += a.duration_minutes(),
-                None => totals.push((a.category.clone(), a.duration_minutes())),
-            }
-        }
-        totals.sort_by(|a, b| b.1.cmp(&a.1));
         out.push(String::new());
         out.push(format!("  {}", totals.iter().map(|(n, m)| format!("{n} {}", fmt_duration(*m))).collect::<Vec<_>>().join(" · ")));
         out.push(String::new());
-        out.push(format!("  {} · daytrace-mcp cli timeline --summary for descriptions", activities(acts.len())));
+        // System cards are listed above but not counted, like `list_days` does.
+        let counted = acts.iter().filter(|a| a.category != q::SYSTEM_CATEGORY).count();
+        out.push(format!("  {} · daytrace-mcp cli timeline --summary for descriptions", activities(counted)));
     }
     out
 }
@@ -448,13 +452,17 @@ fn execute(inv: &Invocation, source: &Source) -> Result<Done, QueryError> {
                 return timeline_range(inv, source);
             }
             let w = day_or_today(day)?;
-            let mut acts = q::fetch_day(&source.open()?, &w)?;
+            let conn = source.open()?;
+            let mut acts = q::fetch_day(&conn, &w)?;
+            let mut in_range = q::fetch_range(&conn, w.start, w.end)?;
             if let Some(c) = &inv.category {
                 acts.retain(|a| a.category.eq_ignore_ascii_case(c));
+                in_range.retain(|a| a.category.eq_ignore_ascii_case(c));
             }
+            let totals = q::category_totals(&in_range, w.start, w.end);
             let detailed = inv.detail == Detail::Detailed;
             let hint = "Summaries are abbreviated. Use `daytrace-mcp cli card <record_id>` for the full write-up of a specific activity.";
-            both(q::timeline_envelope(&acts, &w.day, detailed, hint), render_timeline(&acts, &w, inv.detail))
+            both(q::timeline_envelope(&acts, &w.day, detailed, hint), render_timeline(&acts, &totals, &w, inv.detail))
         }
         Command::Card(id) => {
             let id = need_id(id, "Usage: daytrace-mcp cli card <record-id>   (IDs come from `daytrace-mcp cli timeline`)")?;
@@ -500,7 +508,7 @@ fn execute(inv: &Invocation, source: &Source) -> Result<Done, QueryError> {
             let w = day_or_today(day)?;
             let (start, end) = q::week_window(&w)?;
             let payload = weekly_json(source, &w)?;
-            let totals = q::category_totals(&q::fetch_range(&source.open()?, start, end)?);
+            let totals = q::category_totals(&q::fetch_range(&source.open()?, start, end)?, start, end);
             let tracked = payload["tracked_minutes"].as_i64().unwrap_or(0);
             let focus = payload["focus_minutes"].as_i64().unwrap_or(0);
             let header = format!("{} – {}", local(start).format("%a %b %-d"), local(end - 86400).format("%a %b %-d"));
@@ -540,7 +548,7 @@ fn execute(inv: &Invocation, source: &Source) -> Result<Done, QueryError> {
             both(json!({"query": text, "matches": matches.iter().map(|a| q::activity_json(a, false)).collect::<Vec<_>>()}), lines)
         }
         Command::Days => {
-            let rows = q::list_days(&source.open()?, inv.limit.unwrap_or(30).clamp(1, 3650))?;
+            let rows = q::list_days(&source.open()?, inv.limit.unwrap_or(30).clamp(1, 3650), &source.idle_category())?;
             let text = if rows.is_empty() {
                 vec!["No days with activities yet.".to_string()]
             } else {
@@ -561,7 +569,7 @@ fn timeline_range(inv: &Invocation, source: &Source) -> Result<Done, QueryError>
     let days = q::days_between(&f, &t);
     let acts = q::fetch_range(&source.open()?, f.start, t.end)?;
     if days > q::MAX_RANGE_DAYS_FOR_ACTIVITIES && !inv.force {
-        let totals = q::category_totals(&acts);
+        let totals = q::category_totals(&acts, f.start, t.end);
         let tracked: i64 = totals.iter().map(|t| t.1).sum();
         let mut text = vec![
             format!("{} → {}  {days} days · {} · {} tracked", f.day, t.day, activities(acts.len()), fmt_duration(tracked)),
@@ -571,7 +579,7 @@ fn timeline_range(inv: &Invocation, source: &Source) -> Result<Done, QueryError>
         text.push(String::new());
         text.push(format!("  Showing totals — {days} days is too many to list."));
         text.push(format!("  Use a range of {} days or fewer, or --force to list all {}.", q::MAX_RANGE_DAYS_FOR_ACTIVITIES, acts.len()));
-        return both(q::range_aggregate_json(&acts, &f.day, &t.day, days), text);
+        return both(q::range_aggregate_json(&acts, &f.day, &t.day, days, (f.start, t.end), &source.idle_category()), text);
     }
     let detailed = inv.detail == Detail::Detailed;
     let mut text = vec![format!("{} · {} → {}", activities(acts.len()), f.day, t.day), String::new()];
@@ -687,14 +695,116 @@ mod tests {
         (code, String::from_utf8(out).unwrap(), String::from_utf8(err).unwrap())
     }
 
+    /// The CLI day view uses the same totals as `list_days`: clipped to the day, System left out,
+    /// overlapping copies counted once (synthetic cards).
+    #[test]
+    fn timeline_header_total_equals_list_days_total() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(q::DB_FILE);
+        drop(crate::db::Db::open(&path).unwrap());
+        let w = q::day_window("2026-03-12").unwrap();
+        let h = 3600;
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            let put = |s: i64, e: i64, cat: &str| {
+                c.execute(
+                    "INSERT INTO timeline_cards (start, end, start_ts, end_ts, day, title, summary, category) VALUES ('', '', ?1, ?2, '2026-03-12', 'card', '', ?3)",
+                    rusqlite::params![s, e, cat],
+                )
+                .unwrap();
+            };
+            put(w.start + h, w.start + 5 * h, "Work");
+            put(w.start + 22 * h, w.start + 26 * h, "Work"); // runs past 4 AM: only 2 h are inside
+            put(w.start + 6 * h, w.start + 7 * h, "System");
+            put(w.start + 10 * h, w.start + 10 * h + 1800, "Idle");
+            put(w.start + 10 * h, w.start + 10 * h + 1800, "Idle"); // duplicate
+        }
+        let source = Source::from_dir(dir.path().to_path_buf());
+        let mut listed = q::list_days(&source.open().unwrap(), 10, "Idle").unwrap();
+        // The card that runs past 4 AM also puts 2 h on the next day, which is listed too.
+        assert_eq!(listed.iter().map(|d| d.day.as_str()).collect::<Vec<_>>(), ["2026-03-13", "2026-03-12"]);
+        assert_eq!(listed[0].tracked_minutes, 2 * 60);
+        let listed = listed.split_off(1);
+        assert_eq!(listed[0].tracked_minutes, 6 * 60 + 30);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run(&p("cli timeline 2026-03-12"), &source, &mut out, &mut err);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("March 12  6h 30m tracked"), "{out}");
+        assert!(out.contains("Work 6h · Idle 30m"), "{out}");
+        assert!(!out.contains("System 1h"), "{out}");
+        assert_eq!(fmt_duration(listed[0].tracked_minutes), "6h 30m");
+    }
+
+    /// A day with no card of its own that only has time from a card running past 4 AM is listed by
+    /// `list_days` with that time, so the day view must show the same time, not "No activities"
+    /// (synthetic cards).
+    #[test]
+    fn timeline_of_a_day_with_only_spilled_time_shows_the_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(q::DB_FILE);
+        drop(crate::db::Db::open(&path).unwrap());
+        let w = q::day_window("2026-03-12").unwrap();
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            c.execute(
+                "INSERT INTO timeline_cards (start, end, start_ts, end_ts, day, title, summary, category) VALUES ('', '', ?1, ?2, '2026-03-12', 'card', '', 'Work')",
+                rusqlite::params![w.end - 3600, w.end + 7200], // 1 h before the boundary, 2 h after
+            )
+            .unwrap();
+        }
+        let source = Source::from_dir(dir.path().to_path_buf());
+        let listed = q::list_days(&source.open().unwrap(), 10, "Idle").unwrap();
+        assert_eq!((listed[0].day.as_str(), listed[0].activities, listed[0].tracked_minutes), ("2026-03-13", 0, 120));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run(&p("cli timeline 2026-03-13"), &source, &mut out, &mut err);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("March 13  2h tracked"), "{out}");
+        assert!(out.contains("Work 2h"), "{out}");
+        assert!(out.contains("before 4:00 AM"), "{out}");
+        assert!(!out.contains("No activities recorded"), "{out}");
+        // A day with nothing at all still says so.
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run(&p("cli timeline 2026-03-20"), &source, &mut out, &mut err);
+        assert!(String::from_utf8(out).unwrap().contains("No activities recorded for 2026-03-20"));
+    }
+
+    /// The activity count under the compact day view leaves System cards out, like `list_days`.
+    #[test]
+    fn timeline_activity_count_leaves_system_cards_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(q::DB_FILE);
+        drop(crate::db::Db::open(&path).unwrap());
+        let w = q::day_window("2026-03-12").unwrap();
+        {
+            let c = rusqlite::Connection::open(&path).unwrap();
+            for (s, cat) in [(1, "Work"), (3, "System"), (5, "System")] {
+                c.execute(
+                    "INSERT INTO timeline_cards (start, end, start_ts, end_ts, day, title, summary, category) VALUES ('', '', ?1, ?2, '2026-03-12', 'card', '', ?3)",
+                    rusqlite::params![w.start + s * 3600, w.start + s * 3600 + 1800, cat],
+                )
+                .unwrap();
+            }
+        }
+        let source = Source::from_dir(dir.path().to_path_buf());
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let code = run(&p("cli timeline 2026-03-12"), &source, &mut out, &mut err);
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("1 activity ·"), "{out}");
+        let listed = q::list_days(&source.open().unwrap(), 10, "Idle").unwrap();
+        assert_eq!(listed[0].activities, 1);
+    }
+
     #[test]
     fn commands_against_a_temp_db() {
         let f = build();
         let (code, out, _) = run_str(&f, &format!("cli timeline {}", f.day));
         assert_eq!(code, 0);
-        assert!(out.starts_with("Wednesday, March 11  2h 30m tracked"), "{out}");
+        assert!(out.starts_with("Wednesday, March 11  2h 15m tracked"), "{out}");
         assert!(out.contains("Write the parser"));
-        assert!(out.contains("Work 1h 45m · Personal 30m · System 15m"), "{out}");
+        assert!(out.contains("Work 1h 45m · Personal 30m"), "{out}");
 
         let (_, out, _) = run_str(&f, &format!("cli timeline {} --json --category work", f.day));
         let v: Value = serde_json::from_str(&out).unwrap();

@@ -7,6 +7,7 @@ mod commands;
 pub mod config;
 pub mod db;
 mod export;
+pub mod logfile;
 pub mod features;
 pub mod imaging;
 pub mod llm;
@@ -20,7 +21,7 @@ use std::sync::Arc;
 use tauri::Manager;
 
 fn init_logging(dir: &std::path::Path) {
-    let file = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("daytrace.log"));
+    let file = logfile::RotatingLog::open(&dir.join("daytrace.log"), logfile::MAX_BYTES, logfile::KEEP);
     let mut b = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,tao=warn,wry=warn"));
     b.format_timestamp_secs();
     if let Ok(f) = file {
