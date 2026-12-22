@@ -77,7 +77,7 @@ impl PromptOverrides {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Reasoning {
-    /// thinking disabled, effort low
+    /// effort low, and thinking off where the model allows it (`llm::client::add_reasoning_fields`)
     Off,
     /// adaptive thinking, effort low
     Low,

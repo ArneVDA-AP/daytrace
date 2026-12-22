@@ -260,7 +260,8 @@ pub async fn test_provider(provider: ProviderKind, base_url: String, model: Stri
     let out = client
         .complete(
             vec![Part::Text("What is the main color of this image? Answer in one word.".into()), Part::Jpeg { b64, w: 32, h: 32 }],
-            CallOpts { op: "test", batch_id: None, max_tokens: 50, system: None, attempts: 1 },
+            // Room for thinking, which counts toward max_tokens and is always on in Opus 5.5.
+            CallOpts { op: "test", batch_id: None, max_tokens: 1024, system: None, attempts: 1 },
         )
         .await
         .map_err(err)?;

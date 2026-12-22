@@ -57,8 +57,8 @@ pub struct LlmClient {
     pub reasoning: crate::config::Reasoning,
     /// The CLI runner for the Claude Code / Codex providers (None for HTTP providers).
     cli: Option<Arc<super::cli::CliBackend>>,
-    /// Set after the model rejected `thinking` / `output_config` with HTTP 400 (Claude Opus 5.5
-    /// refuses `thinking: {"type": "disabled"}`); later requests leave the field out.
+    /// Set after a model that `add_reasoning_fields` does not list rejected `thinking` /
+    /// `output_config` with HTTP 400; later requests leave the field out.
     drop_thinking: Arc<AtomicBool>,
     drop_output_config: Arc<AtomicBool>,
 }
@@ -74,6 +74,56 @@ impl std::fmt::Display for HttpError {
     }
 }
 impl std::error::Error for HttpError {}
+
+/// Claude's safety classifiers declined the request (HTTP 200, `stop_reason: "refusal"`). The
+/// same prompt gets the same answer, so callers do not retry it.
+#[derive(Debug)]
+pub struct Refused {
+    pub category: Option<String>,
+}
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Claude declined this request")?;
+        if let Some(c) = &self.category {
+            write!(f, " (category: {c})")?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for Refused {}
+
+/// The `thinking` and `output_config` fields that turn `reasoning` into something `model`
+/// accepts. The Claude generations differ in what they refuse with HTTP 400:
+/// - Sonnet 5.5 has no `disabled`; `between_tools` is its no-thinking setting.
+/// - Opus 5.5, Fable and Mythos cannot turn thinking off; low effort is the least they do.
+/// - Haiku 4.5 and Sonnet 4.5 do not know `effort`, and Claude 3 knows neither field.
+///
+/// A model that is not listed gets `disabled` plus low effort; `note_reasoning_rejection`
+/// handles one that refuses it.
+pub(crate) fn add_reasoning_fields(body: &mut Value, model: &str, reasoning: crate::config::Reasoning) {
+    use crate::config::Reasoning;
+    // Amazon Bedrock ids look like `anthropic.claude-…` or `us.anthropic.claude-…`.
+    let id = model.rsplit("anthropic.").next().unwrap_or(model);
+    if reasoning == Reasoning::Default || id.starts_with("claude-3") {
+        return;
+    }
+    if reasoning == Reasoning::Off {
+        // `claude-opus-5` accepts `disabled`, so its id must not match `claude-opus-5-5`.
+        let thinking = if id.starts_with("claude-sonnet-5-5") {
+            Some("between_tools")
+        } else if ["claude-opus-5-5", "claude-fable-", "claude-mythos-"].iter().any(|p| id.starts_with(p)) {
+            None
+        } else {
+            Some("disabled")
+        };
+        if let Some(t) = thinking {
+            body["thinking"] = json!({"type": t});
+        }
+    }
+    if !["claude-haiku-4-5", "claude-sonnet-4-5"].iter().any(|p| id.starts_with(p)) {
+        body["output_config"] = json!({"effort": "low"});
+    }
+}
 
 pub fn truncate(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
@@ -173,22 +223,9 @@ impl LlmClient {
                 if let Some(s) = &opts.system {
                     body["system"] = json!(s);
                 }
-                // Older Claude generations do not know these fields. No temperature is sent:
-                // Dayflow has no Anthropic API path (its Claude provider is the CLI, which sets
-                // none), and the API default suits the JSON tasks.
-                let modern = !self.model.starts_with("claude-3");
-                if modern {
-                    match self.reasoning {
-                        crate::config::Reasoning::Off => {
-                            body["thinking"] = json!({"type": "disabled"});
-                            body["output_config"] = json!({"effort": "low"});
-                        }
-                        crate::config::Reasoning::Low => {
-                            body["output_config"] = json!({"effort": "low"});
-                        }
-                        crate::config::Reasoning::Default => {}
-                    }
-                }
+                // No temperature is sent: Dayflow has no Anthropic API path (its Claude provider
+                // is the CLI, which sets none), and the API default suits the JSON tasks.
+                add_reasoning_fields(&mut body, &self.model, self.reasoning);
                 self.apply_reasoning_drops(&mut body);
                 (self.messages_url(), body)
             }
@@ -309,6 +346,9 @@ impl LlmClient {
     }
 
     fn parse_anthropic(v: &Value) -> Result<(String, (Option<i64>, Option<i64>))> {
+        if v["stop_reason"] == "refusal" {
+            return Err(Refused { category: v["stop_details"]["category"].as_str().map(String::from) }.into());
+        }
         let out: String = v["content"]
             .as_array()
             .map(|blocks| blocks.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join(""))
@@ -423,7 +463,7 @@ impl LlmClient {
 
     /// Records which reasoning fields a 400 response complains about. True when the request
     /// carried one of them, so a retry without it can succeed.
-    fn note_reasoning_rejection(&self, err: &anyhow::Error, body: &Value) -> bool {
+    pub(crate) fn note_reasoning_rejection(&self, err: &anyhow::Error, body: &Value) -> bool {
         let Some(h) = err.downcast_ref::<HttpError>() else { return false };
         if h.status != 400 {
             return false;
@@ -443,7 +483,7 @@ impl LlmClient {
         hit
     }
 
-    fn apply_reasoning_drops(&self, body: &mut Value) {
+    pub(crate) fn apply_reasoning_drops(&self, body: &mut Value) {
         if let Some(o) = body.as_object_mut() {
             if self.drop_thinking.load(Ordering::SeqCst) {
                 o.remove("thinking");
@@ -690,12 +730,12 @@ mod reasoning_retry_tests {
     }
 
     #[tokio::test]
-    async fn opus_rejecting_disabled_thinking_is_retried_without_it() {
+    async fn an_unlisted_model_rejecting_disabled_thinking_is_retried_without_it() {
         let rejection = json!({"type": "error", "error": {"type": "invalid_request_error",
             "message": "thinking.type: 'disabled' is not supported for this model. Use 'adaptive' instead."}})
         .to_string();
         let server = test_server::start(vec![(400, rejection), (200, ok_reply("one")), (200, ok_reply("two"))]);
-        let mut c = LlmClient::new(ProviderKind::Anthropic, &server.url, "claude-opus-5-5", Some("k".into()), None).unwrap();
+        let mut c = LlmClient::new(ProviderKind::Anthropic, &server.url, "claude-unlisted-9", Some("k".into()), None).unwrap();
         c.reasoning = Reasoning::Off;
         assert_eq!(c.complete(vec![Part::Text("hi".into())], opts()).await.unwrap(), "one");
         // The client remembers: the next request leaves the field out from the start.
@@ -708,6 +748,46 @@ mod reasoning_retry_tests {
         assert_eq!(bodies[1]["output_config"], json!({"effort": "low"}));
         assert!(bodies[2].get("thinking").is_none());
         assert!(!bodies.iter().any(|b| b.get("temperature").is_some()), "no temperature to Anthropic");
+    }
+
+    /// Catches a request the model answers with HTTP 400, and an id matched by a shorter one
+    /// (`claude-opus-5` against `claude-opus-5-5`).
+    #[test]
+    fn reasoning_fields_fit_each_model() {
+        let fields = |model: &str, r: Reasoning| {
+            let mut b = json!({});
+            add_reasoning_fields(&mut b, model, r);
+            (b["thinking"]["type"].as_str().map(String::from), b["output_config"]["effort"].as_str().map(String::from))
+        };
+        let want = |t: Option<&str>, e: Option<&str>| (t.map(String::from), e.map(String::from));
+        for (model, off, low) in [
+            ("claude-haiku-5-5", want(Some("disabled"), Some("low")), want(None, Some("low"))),
+            ("claude-sonnet-5-5", want(Some("between_tools"), Some("low")), want(None, Some("low"))),
+            ("anthropic.claude-sonnet-5-5", want(Some("between_tools"), Some("low")), want(None, Some("low"))),
+            ("claude-sonnet-5", want(Some("disabled"), Some("low")), want(None, Some("low"))),
+            ("claude-opus-5-5", want(None, Some("low")), want(None, Some("low"))),
+            ("us.anthropic.claude-opus-5-5", want(None, Some("low")), want(None, Some("low"))),
+            ("claude-opus-5", want(Some("disabled"), Some("low")), want(None, Some("low"))),
+            ("claude-fable-5-2", want(None, Some("low")), want(None, Some("low"))),
+            ("claude-haiku-4-5-20251001", want(Some("disabled"), None), want(None, None)),
+            ("claude-3-5-haiku-latest", want(None, None), want(None, None)),
+        ] {
+            assert_eq!(fields(model, Reasoning::Off), off, "{model} off");
+            assert_eq!(fields(model, Reasoning::Low), low, "{model} low");
+            assert_eq!(fields(model, Reasoning::Default), want(None, None), "{model} default");
+        }
+    }
+
+    /// Catches a refusal that is reported as unreadable JSON, or sent again.
+    #[tokio::test]
+    async fn a_refusal_is_named_and_not_sent_again() {
+        let refusal = json!({"content": [], "stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber"}, "usage": {}}).to_string();
+        let server = test_server::start(vec![(200, refusal), (200, ok_reply("second"))]);
+        let c = LlmClient::new(ProviderKind::Anthropic, &server.url, "claude-haiku-5-5", Some("k".into()), None).unwrap();
+        let err = c.complete(vec![Part::Text("hi".into())], CallOpts { attempts: 3, ..opts() }).await.unwrap_err();
+        assert!(err.downcast_ref::<Refused>().is_some());
+        assert_eq!(err.to_string(), "Claude declined this request (category: cyber)");
+        assert_eq!(server.bodies.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

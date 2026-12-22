@@ -2,7 +2,7 @@
 
 | Provider | Setting | Notes |
 |---|---|---|
-| Claude | Anthropic API, default `claude-haiku-5-5` | Defaults to low reasoning effort. Optional Batch API halves the price; cards then arrive a few minutes later. The key is stored in Windows Credential Manager. |
+| Claude | Anthropic API, default `claude-haiku-5-5` | Defaults to low reasoning effort. "Off" turns thinking off on Haiku and Sonnet; Opus 5.5 always thinks, so there "Off" is the same as "Low". Optional Batch API halves the price; cards then arrive a few minutes later. The key is stored in Windows Credential Manager. |
 | Ollama | `http://localhost:11434` | Nothing leaves your PC. Use the Lightweight mode. |
 | LM Studio | `http://localhost:1234` | Same as Ollama. |
 | Other | Any OpenAI-compatible endpoint | OpenAI, OpenRouter, or Gemini's `/v1beta/openai` endpoint. |

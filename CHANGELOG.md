@@ -14,6 +14,10 @@ in "What's new" after an update (from GitHub, or from this file when GitHub can'
 - `docs/privacy.md` says how much disk the 7 daily backups use (about seven times the size of the database) and how the log is limited.
 
 ### Fixed
+- Chat with a Claude 5.5 model: a long question no longer fails with HTTP 400 after Daytrace removed older tool results or messages to keep the request small. It now also removes the model's signed thinking blocks, which are only valid for the unchanged conversation.
+- Claude Opus 5.5 and Sonnet 5.5 with "Model reasoning" set to Off: each request now has settings the model accepts. Before, Daytrace first sent a request that the model rejected; in the chat that happened in every round. Claude Haiku 4.5 and Sonnet 4.5 no longer get the effort setting they do not know.
+- When Claude declines a request, the error says so and the request is not sent again. Before, the timeline reported unreadable JSON and tried up to three times, and the chat could show a half-written answer as if it was complete.
+- "Test connection" leaves room for the model's thinking, so a working model that thinks first is not reported as cut off.
 - `daytrace.log` has a size limit: it rotates at 1 MB and keeps three files (`daytrace.log`, `.1`, `.2`) instead of growing without end. One log line no longer writes a card title.
 - Time totals in the AI tools (`get_time_breakdown`, `get_weekly`, `list_days`, the CLI) count only the part of a card inside the range asked for and count overlapping time once, so one day can no longer add up to more than 24 hours (a card that began the day before was counted in full, so a day could sum to more than 24 hours).
 - The timeline no longer stores a card twice, or over its neighbour, when the model repeats a card from before the 45-minute window: a day could add up to more than 24 hours, with the same Idle range on two or three cards. `scripts/cleanup-duplicate-cards.py` cleans up cards stored before this fix (dry run by default).

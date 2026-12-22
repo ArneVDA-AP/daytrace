@@ -291,9 +291,9 @@ where
         match f(prompt.clone()).await {
             Ok(v) => return Ok(v),
             Err(e) => {
-                // Transport/auth errors are not fixable by re-prompting, and a CLI run that timed out
+                // Auth errors and a refusal are not fixable by re-prompting, and a CLI run that timed out
                 // is not run again (the caller moves to the fallback provider or fails the batch).
-                if e.downcast_ref::<client::HttpError>().map(|h| h.status == 401 || h.status == 403 || h.status == 404).unwrap_or(false) || cli::is_timeout(&e) {
+                if e.downcast_ref::<client::HttpError>().map(|h| h.status == 401 || h.status == 403 || h.status == 404).unwrap_or(false) || e.is::<client::Refused>() || cli::is_timeout(&e) {
                     return Err(e);
                 }
                 log::warn!("attempt {attempt} failed: {e:#}");
@@ -842,5 +842,23 @@ mod regression {
     fn strip_user_refs_handles_non_ascii() {
         assert_eq!(strip_user_refs("İzmir trip: the user’s calendar"), "İzmir trip: ’s calendar");
         assert_eq!(strip_user_refs("ẞ the user éé"), "ẞ  éé");
+    }
+}
+
+#[cfg(test)]
+mod cloud_retry_tests {
+    use super::*;
+
+    /// Catches a declined prompt that is sent three times (three full image requests).
+    #[tokio::test]
+    async fn a_refusal_is_not_prompted_again() {
+        let calls = std::cell::Cell::new(0);
+        let r: Result<()> = with_cloud_retries("p", |_| {
+            calls.set(calls.get() + 1);
+            async { Err(client::Refused { category: None }.into()) }
+        })
+        .await;
+        assert!(r.unwrap_err().is::<client::Refused>());
+        assert_eq!(calls.get(), 1);
     }
 }
