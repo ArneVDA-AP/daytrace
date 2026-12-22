@@ -112,7 +112,7 @@ export function applySettingsMock(
       const kind = a.provider as ProviderKind;
       if (kind === "ollama") return ["qwen3-vl:4b", "qwen3-vl:8b", "gemma4:12b"];
       if (kind === "claude_cli") return ["haiku", "sonnet", "opus"];
-      return ["claude-haiku-5-5", "claude-sonnet-5", "claude-opus-5-5"];
+      return ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"];
     },
     provider_key_status: (a) => fallbackKeys.has(`${a.provider}:${a.baseUrl}`),
     provider_save_key: (a) => {

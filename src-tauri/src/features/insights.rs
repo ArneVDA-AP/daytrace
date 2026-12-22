@@ -846,8 +846,8 @@ mod tests {
     fn recap_model_falls_back_to_the_main_model() {
         let mut s = Settings { model: "claude-haiku-5-5".into(), ..Default::default() };
         assert_eq!(recap_model(&s), "claude-haiku-5-5");
-        s.recap_model = "  claude-sonnet-5  ".into();
-        assert_eq!(recap_model(&s), "claude-sonnet-5");
+        s.recap_model = "  claude-sonnet-5-5  ".into();
+        assert_eq!(recap_model(&s), "claude-sonnet-5-5");
         s.model = String::new();
         s.recap_model = String::new();
         assert_eq!(provider_problem(&s).as_deref(), Some("No model is set. Choose one in Settings."));

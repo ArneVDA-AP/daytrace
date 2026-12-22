@@ -6,7 +6,7 @@
 //! endpoints, key and call log. Every request is checked against `MAX_INPUT_TOKENS` before it
 //! is sent; the chat loop (features::chat::engine) trims the conversation to fit first.
 
-use super::client::{estimate_tokens, truncate, HttpError, LlmClient, Part, MAX_INPUT_TOKENS};
+use super::client::{add_reasoning_fields, estimate_tokens, truncate, HttpError, LlmClient, Part, MAX_INPUT_TOKENS};
 use crate::config::{ProviderKind, Reasoning};
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
@@ -136,14 +136,15 @@ impl ChatApi {
         ChatApi { client, attempts: 2 }
     }
 
-    /// Builds the request for the client's wire format. `thinking_field` lets the caller drop
-    /// the `thinking` field after a model rejects it (Opus 5.5 refuses `disabled`).
-    pub fn build(&self, req: &ChatRequest<'_>, thinking_field: bool) -> (String, Value) {
+    /// Builds the request for the client's wire format, without the reasoning fields the model
+    /// rejected earlier.
+    pub fn build(&self, req: &ChatRequest<'_>) -> (String, Value) {
         match self.client.kind {
-            ProviderKind::Anthropic => (
-                self.client.anthropic_messages_url(),
-                anthropic_body(&self.client.model, self.client.reasoning, req, thinking_field, self.client.host_name() == "api.anthropic.com"),
-            ),
+            ProviderKind::Anthropic => {
+                let mut body = anthropic_body(&self.client.model, self.client.reasoning, req, self.client.host_name() == "api.anthropic.com");
+                self.client.apply_reasoning_drops(&mut body);
+                (self.client.anthropic_messages_url(), body)
+            }
             _ => (self.client.chat_completions_url(), openai_body(&self.client.model, &self.client.host_name(), req)),
         }
     }
@@ -177,14 +178,14 @@ impl ChatApi {
         if estimate > MAX_INPUT_TOKENS {
             bail!("Request would be about {estimate} input tokens, over the {MAX_INPUT_TOKENS} limit; not sent");
         }
-        let mut thinking_field = true;
+        let mut reasoning_retry_done = false;
         let mut last_err = anyhow!("no attempts made");
         let mut attempt = 0;
         while attempt < self.attempts.max(1) {
             if attempt > 0 {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
-            let (url, body) = self.build(req, thinking_field);
+            let (url, body) = self.build(req);
             let started = Instant::now();
             let result = self.post(&url, &body).await.and_then(|v| parse_reply(self.client.kind, &v));
             if let Some(db) = self.client.call_log() {
@@ -199,9 +200,10 @@ impl ChatApi {
                 Ok(r) => return Ok(r),
                 Err(e) => {
                     log::warn!("chat request attempt {} failed: {e:#}", attempt + 1);
-                    // Some models refuse `thinking: disabled`; resend once without the field.
-                    if thinking_field && body.get("thinking").is_some() && rejects_thinking(&e) {
-                        thinking_field = false;
+                    // A model that refuses a reasoning field gets one resend without it; the
+                    // client remembers it for the next rounds.
+                    if !reasoning_retry_done && self.client.kind == ProviderKind::Anthropic && self.client.note_reasoning_rejection(&e, &body) {
+                        reasoning_retry_done = true;
                         last_err = e;
                         continue;
                     }
@@ -224,13 +226,9 @@ impl ChatTransport for ChatApi {
     }
 }
 
-fn rejects_thinking(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<HttpError>().is_some_and(|h| h.status == 400 && h.body.contains("thinking"))
-}
-
 // ---- Anthropic Messages API ----
 
-pub fn anthropic_body(model: &str, reasoning: Reasoning, req: &ChatRequest<'_>, thinking_field: bool, cache: bool) -> Value {
+pub fn anthropic_body(model: &str, reasoning: Reasoning, req: &ChatRequest<'_>, cache: bool) -> Value {
     let messages: Vec<Value> = req
         .messages
         .iter()
@@ -276,19 +274,7 @@ pub fn anthropic_body(model: &str, reasoning: Reasoning, req: &ChatRequest<'_>, 
             .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.parameters}))
             .collect::<Vec<_>>());
     }
-    // Same reasoning mapping as LlmClient; older Claude generations do not know these fields.
-    if !model.starts_with("claude-3") {
-        match reasoning {
-            Reasoning::Off => {
-                if thinking_field {
-                    body["thinking"] = json!({"type": "disabled"});
-                }
-                body["output_config"] = json!({"effort": "low"});
-            }
-            Reasoning::Low => body["output_config"] = json!({"effort": "low"}),
-            Reasoning::Default => {}
-        }
-    }
+    add_reasoning_fields(&mut body, model, reasoning);
     // Automatic prompt caching: each tool round re-sends the same prefix.
     if cache {
         body["cache_control"] = json!({"type": "ephemeral"});
@@ -461,7 +447,7 @@ mod tests {
         let msgs = convo();
         let t = tools();
         let req = ChatRequest { system: "sys", messages: &msgs, tools: &t, max_tokens: 1000 };
-        let b = anthropic_body("claude-haiku-5-5", Reasoning::Off, &req, true, true);
+        let b = anthropic_body("claude-haiku-5-5", Reasoning::Off, &req, true);
         assert_eq!(b["system"], "sys");
         assert_eq!(b["tools"][0]["name"], "fetchTimeline");
         assert_eq!(b["tools"][0]["input_schema"]["type"], "object");
@@ -476,13 +462,13 @@ mod tests {
         assert_eq!(b["output_config"]["effort"], "low");
         assert_eq!(b["cache_control"]["type"], "ephemeral");
 
-        let low = anthropic_body("claude-haiku-5-5", Reasoning::Low, &req, true, false);
+        let low = anthropic_body("claude-haiku-5-5", Reasoning::Low, &req, false);
         assert!(low.get("thinking").is_none());
         assert_eq!(low["output_config"]["effort"], "low");
         assert!(low.get("cache_control").is_none());
-        let no_thinking = anthropic_body("claude-haiku-5-5", Reasoning::Off, &req, false, false);
-        assert!(no_thinking.get("thinking").is_none());
-        let old = anthropic_body("claude-3-5-haiku-latest", Reasoning::Off, &req, true, false);
+        let sonnet = anthropic_body("claude-sonnet-5-5", Reasoning::Off, &req, false);
+        assert_eq!(sonnet["thinking"]["type"], "between_tools");
+        let old = anthropic_body("claude-3-5-haiku-latest", Reasoning::Off, &req, false);
         assert!(old.get("thinking").is_none() && old.get("output_config").is_none());
     }
 
@@ -494,7 +480,7 @@ mod tests {
         ]);
         let msgs = vec![Msg::User("q".into()), Msg::Assistant { text: String::new(), calls: vec![], raw: Some(raw.clone()) }];
         let req = ChatRequest { system: "s", messages: &msgs, tools: &[], max_tokens: 10 };
-        let b = anthropic_body("claude-haiku-5-5", Reasoning::Default, &req, true, false);
+        let b = anthropic_body("claude-haiku-5-5", Reasoning::Default, &req, false);
         assert_eq!(b["messages"][1]["content"], raw);
         assert!(b.get("tools").is_none());
     }
@@ -624,11 +610,23 @@ mod tests {
         assert!(err.to_string().contains("not sent"), "{err}");
     }
 
-    #[test]
-    fn thinking_rejection_is_detected() {
-        let e: anyhow::Error = HttpError { status: 400, body: "thinking.type: disabled is not supported".into() }.into();
-        assert!(rejects_thinking(&e));
-        let e: anyhow::Error = HttpError { status: 401, body: "thinking".into() }.into();
-        assert!(!rejects_thinking(&e));
+    /// Catches a chat that pays for a rejected request in every tool round, and an `effort`
+    /// rejection that ends the chat.
+    #[tokio::test]
+    async fn a_rejected_reasoning_field_is_dropped_once_and_remembered() {
+        for (field, message) in [("thinking", "thinking.type: 'disabled' is not supported for this model."), ("output_config", "output_config.effort: not supported")] {
+            let no = json!({"type": "error", "error": {"type": "invalid_request_error", "message": message}}).to_string();
+            let ok = json!({"content": [{"type": "text", "text": "ok"}], "stop_reason": "end_turn", "usage": {}}).to_string();
+            let server = crate::llm::client::test_server::start(vec![(400, no), (200, ok.clone()), (200, ok)]);
+            let mut client = LlmClient::new(ProviderKind::Anthropic, &server.url, "claude-unlisted-9", Some("k".into()), None).unwrap();
+            client.reasoning = Reasoning::Off;
+            let api = ChatApi::new(client);
+            let msgs = vec![Msg::User("q".into())];
+            let req = ChatRequest { system: "s", messages: &msgs, tools: &[], max_tokens: 10 };
+            assert_eq!(api.send(&req).await.unwrap().text, "ok");
+            assert_eq!(api.send(&req).await.unwrap().text, "ok");
+            let sent: Vec<bool> = server.bodies.lock().unwrap().iter().map(|b| b.get(field).is_some()).collect();
+            assert_eq!(sent, [true, false, false], "{field}");
+        }
     }
 }

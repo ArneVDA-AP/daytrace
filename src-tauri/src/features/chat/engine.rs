@@ -89,8 +89,13 @@ pub fn cap_result(content: String) -> String {
 /// Trims `messages` until the request fits under the ceiling: older tool results first, then
 /// the oldest history messages, then the current turn's tool results. `history_len` is the
 /// number of leading messages that came from earlier questions; it is updated as they go.
+/// Any such edit also removes the thinking blocks (`strip_thinking`).
 pub fn fit_to_budget(system: &str, tools: &[ToolSpec], messages: &mut Vec<Msg>, history_len: &mut usize, limit: usize) -> Result<()> {
+    let mut edited = false;
     loop {
+        if edited {
+            strip_thinking(messages);
+        }
         let est = estimate_request_tokens(&ChatRequest { system, messages, tools, max_tokens: 0 });
         if est <= limit {
             return Ok(());
@@ -98,10 +103,12 @@ pub fn fit_to_budget(system: &str, tools: &[ToolSpec], messages: &mut Vec<Msg>, 
         // 1. Tool results of this turn except the latest batch.
         let last_results = messages.iter().rposition(|m| matches!(m, Msg::ToolResults(_)));
         if elide_one(messages, last_results) {
+            edited = true;
             continue;
         }
         // 2. Oldest history. Keep the history starting with a user message.
         if *history_len > 0 {
+            edited = true;
             messages.remove(0);
             *history_len -= 1;
             while *history_len > 0 && !matches!(messages.first(), Some(Msg::User(_))) {
@@ -112,11 +119,23 @@ pub fn fit_to_budget(system: &str, tools: &[ToolSpec], messages: &mut Vec<Msg>, 
         }
         // 3. The latest tool results too.
         if elide_one(messages, None) {
+            edited = true;
             continue;
         }
         bail!(
             "This question and the data it needs are too large to send (about {est} tokens; the limit is {limit}). Try a shorter question or a narrower date range."
         );
+    }
+}
+
+/// Removes the thinking blocks from the echoed Claude replies. A block is signed for the exact
+/// conversation before it: once an earlier message changed, the Claude 5.5 models can refuse the
+/// request with HTTP 400. Text and tool calls stay.
+fn strip_thinking(messages: &mut [Msg]) {
+    for m in messages {
+        if let Msg::Assistant { raw: Some(Value::Array(blocks)), .. } = m {
+            blocks.retain(|b| b["type"] != "thinking" && b["type"] != "redacted_thinking");
+        }
     }
 }
 
@@ -184,6 +203,10 @@ pub async fn run<T: ChatTransport>(
         out.input_tokens += reply.usage.0.unwrap_or(0);
         out.output_tokens += reply.usage.1.unwrap_or(0);
 
+        // A refusal can stop a reply halfway; the text before it is not an answer.
+        if reply.stop == Stop::Refusal {
+            bail!("The model declined to answer this question.");
+        }
         if reply.calls.is_empty() {
             let mut text = reply.text.trim().to_string();
             if text.is_empty() {
@@ -193,7 +216,6 @@ pub async fn run<T: ChatTransport>(
             if text.is_empty() {
                 match reply.stop {
                     Stop::MaxTokens => bail!("The answer was cut off before any text was written. Try a narrower question."),
-                    Stop::Refusal => bail!("The model declined to answer this question."),
                     _ => bail!("The model returned an empty answer."),
                 }
             }
@@ -376,6 +398,17 @@ mod tests {
         assert_eq!(out.text, "Here is your day.");
     }
 
+    /// Catches a reply that a refusal cut off halfway and that is shown as the answer.
+    #[test]
+    fn a_refusal_after_some_text_is_an_error() {
+        let c = ctx();
+        let flag = AtomicBool::new(false);
+        let mut cut = text("You started the day with");
+        cut.stop = Stop::Refusal;
+        let err = rt().block_on(run(&Script::new(vec![cut]), &c, "s", vec![], "q", &flag, &mut |_| {})).unwrap_err();
+        assert!(err.to_string().contains("declined"), "{err}");
+    }
+
     #[test]
     fn duplicate_calls_share_one_execution_and_errors_are_flagged() {
         let c = ctx();
@@ -434,6 +467,56 @@ mod tests {
         let mut h = 0;
         let err = fit_to_budget("s", &[], &mut huge, &mut h, MAX_INPUT_TOKENS).unwrap_err();
         assert!(err.to_string().contains("too large"));
+    }
+
+    /// Catches a signed thinking block that is sent back after an earlier message was changed
+    /// (HTTP 400 on the Claude 5.5 models), and one that is lost when nothing was changed.
+    #[test]
+    fn an_edit_removes_thinking_blocks() {
+        let assistant = |id: &str| Msg::Assistant {
+            text: String::new(),
+            calls: vec![],
+            raw: Some(json!([
+                {"type": "thinking", "thinking": "", "signature": "sig"},
+                {"type": "redacted_thinking", "data": "x"},
+                {"type": "text", "text": "Looking."},
+                {"type": "tool_use", "id": id, "name": "daySummary", "input": {}}
+            ])),
+        };
+        let results = |id: &str, n: usize| Msg::ToolResults(vec![ToolResult { call_id: id.into(), content: "x".repeat(n), is_error: false }]);
+        let types = |messages: &[Msg]| -> Vec<Vec<String>> {
+            messages
+                .iter()
+                .filter_map(|m| match m {
+                    Msg::Assistant { raw: Some(r), .. } => Some(r.as_array().unwrap().iter().map(|b| b["type"].as_str().unwrap().to_string()).collect()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let size = |m: &[Msg]| estimate_request_tokens(&ChatRequest { system: "s", messages: m, tools: &[], max_tokens: 0 });
+        let stripped = vec![vec!["text".to_string(), "tool_use".to_string()]; 2];
+
+        // An older tool result is replaced.
+        let start = vec![Msg::User("q".into()), assistant("1"), results("1", 20_000), assistant("2"), results("2", 20_000)];
+        let mut m = start.clone();
+        fit_to_budget("s", &[], &mut m, &mut 0, size(&start)).unwrap();
+        assert_eq!(m, start, "a request that fits is sent back unchanged");
+        fit_to_budget("s", &[], &mut m, &mut 0, size(&start) - 3000).unwrap();
+        assert_eq!(types(&m), stripped, "after an elision");
+
+        // Only history is dropped: the one tool result is the latest and stays.
+        let mut m = vec![Msg::User("old".into()), Msg::Assistant { text: "y".repeat(20_000), calls: vec![], raw: None }, Msg::User("q".into()), assistant("1"), results("1", 100)];
+        let limit = size(&m) - 3000;
+        let mut history_len = 2;
+        fit_to_budget("s", &[], &mut m, &mut history_len, limit).unwrap();
+        assert_eq!((history_len, m.len()), (0, 3));
+        assert_eq!(types(&m), stripped[..1], "after a history drop");
+
+        // The latest result goes last.
+        let mut m = vec![Msg::User("q".into()), assistant("1"), results("1", 20_000)];
+        let limit = size(&m) - 3000;
+        fit_to_budget("s", &[], &mut m, &mut 0, limit).unwrap();
+        assert_eq!(types(&m), stripped[..1], "after the latest result was replaced");
     }
 
     #[test]
