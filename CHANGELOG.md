@@ -13,6 +13,7 @@ Daytrace is an automatic timeline of your workday, for Windows. It takes a scree
 - `get_time_breakdown`, `get_weekly`, `list_days` and the CLI's JSON output report `active_minutes` next to `tracked_minutes`: tracked time without the Idle category.
 
 ### Fixed
+- Running a newer setup by hand while Claude Code or Claude Desktop is open also replaces `daytrace-mcp.exe`. Before, the setup could not write that file while an AI tool kept it running, and the new Daytrace could be left with the old `daytrace-mcp`. Updates that Daytrace installs by itself already did this.
 - A `settings.json` that is not saved as UTF-8 (Windows PowerShell can do that) is no longer replaced by the default settings at a start, which lost your categories, private apps and provider. Daytrace keeps a copy as `settings.json.bad` and opens the setup.
 - When `settings.json` can't be read at a start (a typo in a hand edit, a file damaged by a power cut), Daytrace no longer deletes the screenshots older than 7 days. It opens the setup as before, with "keep screenshots" at 365 days until you choose a number again. A `settings.json` saved with a byte order mark (by Notepad or PowerShell) now loads as it is.
 - Analyzing a long card again while the provider can't be reached no longer replaces the whole card with a 15-minute "Processing failed" card. Only the last 15 minutes, the part that was analyzed again, show the failure; the time before it stays.
@@ -32,7 +33,6 @@ Daytrace is an automatic timeline of your workday, for Windows. It takes a scree
 - Daytrace runs on 64-bit Windows 10 and 11 only.
 - The installer is not code-signed, so Windows shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
 - This release has no signed update file. An earlier build does not install it by itself: it shows a notification that opens the release page, and you download and run the installer yourself.
-- Before you run the installer over an earlier build, close the AI tools that use `daytrace-mcp` (Claude Code or Claude Desktop, for example). They can keep `daytrace-mcp.exe` running, and Windows does not let the installer replace a running program.
 - Microsoft Store apps can't be matched by the private-app list, because they are reported under a shared host process.
 
 ## 0.3.0

@@ -246,6 +246,29 @@ mod tests {
         }
     }
 
+    /// The fault: a setup started by hand (not the automatic update, which calls
+    /// `move_mcp_aside`) can't replace a `daytrace-mcp.exe` that an MCP client keeps running, so
+    /// the new app is left with the old MCP server. The installer hook has to rename that file
+    /// before the setup writes its own, to a name `tidy_mcp_after_update` knows.
+    #[test]
+    fn installer_moves_a_running_mcp_server_aside() {
+        let hooks = include_str!("../../../windows/installer-hooks.nsh");
+        let body: Vec<&str> = hooks
+            .lines()
+            .map(str::trim)
+            .skip_while(|l| *l != "!macro NSIS_HOOK_PREINSTALL")
+            .take_while(|l| *l != "!macroend")
+            .collect();
+        assert!(!body.is_empty(), "no hook runs before the setup writes its files");
+        let rename = body.iter().find(|l| l.starts_with("Rename ")).expect("the hook renames the MCP server");
+        let quoted: Vec<&str> = rename.split('"').skip(1).step_by(2).collect();
+        let [from, to] = quoted[..] else { panic!("two quoted paths: {rename}") };
+        assert_eq!(from, format!("$INSTDIR\\{MCP_EXE}"));
+        // $0 counts the names already taken.
+        let name = to.strip_prefix("$INSTDIR\\").expect("the copy stays in the install folder").replace("$0", "3");
+        assert_eq!(aside_stamp(&name), Some((0, 3)), "the next start finds {name}");
+    }
+
     #[test]
     fn moves_the_mcp_server_aside_and_back() {
         let dir = tempfile::tempdir().unwrap();
