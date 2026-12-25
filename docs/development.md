@@ -44,10 +44,10 @@ DAYTRACE_API_KEY=... DAYTRACE_REPLAY_DIR=path/to/frames DAYTRACE_PIPELINE=cloud 
 | `scripts/` | Screenshots, contrast check, build checks, release notes from `CHANGELOG.md` |
 | `claude-plugin/`, `.claude-plugin/` | Claude Code plugin and its marketplace file |
 
-Tests: `cargo test --lib --bins` in `src-tauri`, and `npm test` for the UI's pure modules (`src/**/*.test.mjs`). CI runs both on pushes to `main` and on pull requests.
+Tests: `cargo test --lib --bins --test upgrade` in `src-tauri`, and `npm test` for the UI's pure modules (`src/**/*.test.mjs`). CI runs both on pushes to `main` and on pull requests.
 
 ## Contributing
 
-Issues and pull requests are welcome. Before a pull request, run `cargo test --lib --bins` in `src-tauri` and `npm test && npm run build` in the repository root; CI runs the same checks and builds the Windows installer. UI changes follow the design contract in [`src/design/README.md`](src/design/README.md), and `npm run dev` opens every screen in a browser with sample data, no Windows needed.
+Issues and pull requests are welcome. Before a pull request, run `cargo test --lib --bins --test upgrade` in `src-tauri` and `npm test && npm run build` in the repository root; CI runs the same checks and builds the Windows installer. UI changes follow the design contract in [`src/design/README.md`](src/design/README.md), and `npm run dev` opens every screen in a browser with sample data, no Windows needed.
 
 [← Back to the README](../README.md)

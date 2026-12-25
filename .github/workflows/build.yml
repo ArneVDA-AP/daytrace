@@ -36,8 +36,8 @@ jobs:
       # Python tests of the scripts that edit a user's database (scripts/test_*.py, synthetic data).
       - run: python3 -m unittest discover -s scripts -p "test_*.py"
       - run: npm run build
-      # The library and both binaries (the app and daytrace-mcp).
-      - run: cargo test --lib --bins
+      # The library, both binaries (the app and daytrace-mcp) and the upgrade from older databases.
+      - run: cargo test --lib --bins --test upgrade
         working-directory: src-tauri
 
   # A v* tag publishes a public release (job "windows"), so a tag must sit on main. Runs on every
@@ -102,7 +102,7 @@ jobs:
       # build on a 12-thread desktop, and rust-cache saves nothing after a failed run, so a limit
       # that is too tight would fail every following run as well. Tune it after the first CI runs.
       - name: Rust tests
-        run: cargo test --lib --bins
+        run: cargo test --lib --bins --test upgrade
         working-directory: src-tauri
         timeout-minutes: 60
       # On a tag: the version the same in package.json, tauri.conf.json, Cargo.toml and Cargo.lock,
