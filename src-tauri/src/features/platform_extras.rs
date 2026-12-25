@@ -134,7 +134,7 @@ const K_SETTINGS_DAMAGED: &str = "settings_damaged";
 
 /// Runs before the recorder starts.
 pub fn init(state: &AppState) {
-    let raw = std::fs::read_to_string(&state.paths.settings).ok();
+    let raw = crate::config::read_settings_text(&state.paths.settings).ok();
     let has_recordings = state.db.conn().query_row("SELECT EXISTS(SELECT 1 FROM screenshots)", [], |r| r.get::<_, bool>(0)).unwrap_or(false);
     match classify_install(raw.as_deref(), has_recordings) {
         Install::Fresh => kv_set(state, K_WHATS_NEW, env!("CARGO_PKG_VERSION")),
@@ -148,7 +148,9 @@ pub fn init(state: &AppState) {
         }
         Install::Damaged => {
             // Nothing is saved over the file here. The defaults in memory have the setup not
-            // done, so recording waits until the user goes through the setup again.
+            // done, so recording waits until the user goes through the setup again. How long the
+            // user kept screenshots is not known, and retention runs at every start: keep them
+            // as long as possible until the setup, which shows the number, is done.
             let bad = bad_settings_path(state);
             match std::fs::copy(&state.paths.settings, &bad) {
                 Ok(_) => log::error!("settings.json could not be read; kept as {} and opened the setup", bad.display()),
@@ -157,6 +159,7 @@ pub fn init(state: &AppState) {
             {
                 let mut g = state.settings.write().unwrap();
                 g.onboarding_completed = false;
+                g.retention_days = crate::config::MAX_RETENTION_DAYS;
             }
             kv_set(state, K_SETTINGS_DAMAGED, &bad.display().to_string());
         }
@@ -979,6 +982,19 @@ mod tests {
         assert!(kv_get(&st, K_SETTINGS_DAMAGED).is_none());
         assert!(Settings::load(&st.paths.settings).onboarding_completed);
         assert!(dir.path().join("settings.json.bad").exists());
+    }
+
+    /// The fault: a settings file saved with a byte order mark (Notepad, PowerShell) counted as
+    /// damaged, so the setup opened again with the default settings.
+    #[test]
+    fn settings_with_a_byte_order_mark_load() {
+        let (dir, st) = state();
+        let text = "\u{feff}{\"onboardingCompleted\":true,\"retentionDays\":90}";
+        std::fs::write(dir.path().join("settings.json"), text).unwrap();
+        let st = { drop(st); AppState::new(Paths::new(dir.path().to_path_buf()).unwrap()).unwrap() };
+        init(&st);
+        assert!(!dir.path().join("settings.json.bad").exists(), "the file is not damaged");
+        assert_eq!((st.settings().onboarding_completed, st.settings().retention_days), (true, 90));
     }
 
     #[test]

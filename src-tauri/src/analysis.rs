@@ -702,6 +702,26 @@ mod tests {
         assert_eq!(st.db.token_usage_since(0).unwrap(), (1200, 70));
     }
 
+    /// The fault: settings.json could not be parsed at a start (a typo in a hand edit, zeros after
+    /// a power cut), and the same start deleted the screenshots by the default of 7 days, although
+    /// the user keeps them for 90. The setup that opens then must find them still there.
+    #[test]
+    fn unreadable_settings_do_not_shorten_retention() {
+        for damaged in [r#"{"onboardingCompleted":true,"retentionDays":90,"#.to_string(), "\0".repeat(400)] {
+            let (dir, st) = state();
+            let shot = st.paths.screenshots.join("old.jpg");
+            std::fs::write(&shot, b"jpg").unwrap();
+            st.db.insert_screenshot(now_ts() - 30 * 86400, &shot.to_string_lossy(), 3, 0, Some("code"), None, None, None).unwrap();
+            drop(st);
+            std::fs::write(dir.path().join("settings.json"), &damaged).unwrap();
+            let st = AppState::new(Paths::new(dir.path().to_path_buf()).unwrap()).unwrap();
+            crate::features::platform_extras::init(&st);
+            assert!(!st.settings().onboarding_completed, "the setup opens");
+            enforce_retention(&st).unwrap();
+            assert!(shot.exists(), "a 30-day-old screenshot was deleted; retention in memory: {} days", st.settings().retention_days);
+        }
+    }
+
     #[test]
     fn rewrite_keeps_idle_cards() {
         let (_d, st) = state();

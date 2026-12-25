@@ -298,9 +298,19 @@ pub fn save_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The longest time screenshots are kept.
+pub const MAX_RETENTION_DAYS: u32 = 365;
+
+/// The text of settings.json, without the byte order mark that some editors and PowerShell put
+/// at the start (the JSON parser refuses it).
+pub fn read_settings_text(path: &Path) -> std::io::Result<String> {
+    let text = std::fs::read_to_string(path)?;
+    Ok(text.strip_prefix('\u{feff}').map(String::from).unwrap_or(text))
+}
+
 impl Settings {
     pub fn load(path: &Path) -> Settings {
-        std::fs::read_to_string(path)
+        read_settings_text(path)
             .ok()
             .and_then(|s| serde_json::from_str::<Settings>(&s).ok())
             .map(|s| s.sanitized())
@@ -308,13 +318,20 @@ impl Settings {
     }
 
     /// Writes the file through a temporary file of its own (never shared with another writer)
-    /// and a rename. Callers that change the settings in memory too hold `save_lock()` from the
-    /// change through the save, so the file and memory end in the same state.
+    /// and a rename, on disk before the rename so that a power cut can't leave an empty file
+    /// under the final name. Callers that change the settings in memory too hold `save_lock()`
+    /// from the change through the save, so the file and memory end in the same state.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let tmp = path.with_extension(format!("json.{}-{seq}.tmp", std::process::id()));
-        let result = std::fs::write(&tmp, serde_json::to_string_pretty(self)?).and_then(|_| std::fs::rename(&tmp, path));
+        let text = serde_json::to_string_pretty(self)?;
+        let write = || {
+            let mut f = std::fs::File::create(&tmp)?;
+            std::io::Write::write_all(&mut f, text.as_bytes())?;
+            f.sync_all()
+        };
+        let result = write().and_then(|_| std::fs::rename(&tmp, path));
         if result.is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
@@ -325,7 +342,7 @@ impl Settings {
         self.capture_interval_secs = self.capture_interval_secs.clamp(1, 60);
         self.capture_height = if self.capture_height <= 720 { 720 } else { 1080 };
         self.jpeg_quality = self.jpeg_quality.clamp(30, 95);
-        self.retention_days = self.retention_days.clamp(1, 365);
+        self.retention_days = self.retention_days.clamp(1, MAX_RETENTION_DAYS);
         self.storage_limit_gb = self.storage_limit_gb.min(1000);
         if self.idle_pause_secs != 0 {
             self.idle_pause_secs = self.idle_pause_secs.clamp(30, 3600);
