@@ -140,7 +140,7 @@ impl Source {
     /// The user's categories from settings.json; the default set when absent or unreadable
     /// (what the app itself does on load).
     pub fn categories(&self) -> Vec<Category> {
-        std::fs::read_to_string(self.data_dir.join("settings.json"))
+        crate::config::read_settings_text(&self.data_dir.join("settings.json"))
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .and_then(|v| v.get("categories").cloned())
@@ -155,7 +155,7 @@ impl Source {
 
     /// Whether "Allow edits" is on in settings.json (the app checks again for every write).
     pub fn edits_enabled(&self) -> bool {
-        std::fs::read_to_string(self.data_dir.join("settings.json"))
+        crate::config::read_settings_text(&self.data_dir.join("settings.json"))
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .and_then(|v| v.get("allowAgentEdits").and_then(Value::as_bool))
@@ -165,7 +165,7 @@ impl Source {
     /// The folder of finished Claude Code session cards while "Show Claude Code session cards" is
     /// on in settings.json; None while it is off (features/session_cards.rs).
     pub fn session_cards_dir(&self) -> Option<PathBuf> {
-        let settings = std::fs::read_to_string(self.data_dir.join("settings.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())?;
+        let settings = crate::config::read_settings_text(&self.data_dir.join("settings.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok())?;
         crate::features::session_cards::dir_from_settings(&settings)
     }
 
@@ -391,6 +391,16 @@ pub fn categories_json(totals: &[(String, i64)]) -> (i64, Value) {
         .map(|(name, m)| json!({"name": name, "minutes": m, "share": if tracked > 0 { (*m as f64 / tracked as f64 * 10_000.0).round() / 10_000.0 } else { 0.0 }}))
         .collect();
     (tracked, Value::Array(list))
+}
+
+/// Ties the confirmation of a delete to the card as it was shown: when its time, title or category
+/// changes after the preview, the token no longer matches. It is not a secret. `DefaultHasher::new()`
+/// has fixed keys, so every process of the same build computes the same token.
+pub fn delete_token(a: &Activity) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (a.record_id, a.start, a.end, &a.title, &a.category).hash(&mut h);
+    format!("{:016x}", h.finish())
 }
 
 /// One activity as JSON (Dayflow's json(for:detailed:), plus the Daytrace day).

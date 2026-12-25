@@ -30,13 +30,13 @@ Daytrace takes a screenshot every few seconds, lets a vision model describe what
 
 ## Install
 
-There is no published release yet. Build the installer from source (Rust stable, Node 22 and the WebView2 runtime; see [docs/development.md](docs/development.md)), or download the installer from the artifacts of the latest [Build run](https://github.com/ArneVDA-AP/daytrace/actions/workflows/build.yml) (GitHub sign-in required).
+Download the installer (`Daytrace_<version>_x64-setup.exe`) from the [latest release](https://github.com/ArneVDA-AP/daytrace/releases/latest). You can also build the installer from source with `npm ci` and `npm run tauri build` (Rust stable, Node 22 and the WebView2 runtime; see [docs/development.md](docs/development.md)); it then sits in `src-tauri/target/release/bundle/nsis`.
 
-1. Build it with `npm ci` and `npm run tauri build`, then run the installer in `src-tauri/target/release/bundle/nsis`. The installer is not code-signed yet: on "Windows protected your PC", choose **More info** → **Run anyway**.
+1. Run the installer. It is not code-signed: on "Windows protected your PC", choose **More info** → **Run anyway**.
 2. The setup asks for a model provider and the apps Daytrace must never capture.
 3. Select **Start recording**. Your first card appears after about 15 minutes.
 
-Daytrace keeps running in the notification area when you close the window, and, once a release exists, updates itself.
+Daytrace keeps running in the notification area when you close the window. It checks GitHub for a new version once a day: a release with a signed update installs by itself, and for any other release you get a notification that opens the release page.
 
 ## Screenshots
 

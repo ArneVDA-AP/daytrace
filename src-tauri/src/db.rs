@@ -731,13 +731,13 @@ impl Db {
             .optional()?)
     }
 
-    /// The most recent live card ending at or before `ts`, edited or not (an Idle card merges only
-    /// with an unedited Idle card right before it, never across an edited card).
-    pub fn last_card_ending_by(&self, ts: i64) -> Result<Option<StoredCard>> {
+    /// The live card that starts last before `ts`, edited or not. It may reach past `ts`: a card
+    /// often ends a few seconds into the next batch, and an Idle card must not merge across it.
+    pub fn last_card_starting_before(&self, ts: i64) -> Result<Option<StoredCard>> {
         Ok(self
             .c()
             .query_row(
-                &format!("SELECT {CARD_COLS} FROM timeline_cards WHERE is_deleted = 0 AND end_ts <= ? ORDER BY end_ts DESC, id DESC LIMIT 1"),
+                &format!("SELECT {CARD_COLS} FROM timeline_cards WHERE is_deleted = 0 AND start_ts < ? ORDER BY start_ts DESC, id DESC LIMIT 1"),
                 [ts],
                 card_from_row,
             )
@@ -748,19 +748,45 @@ impl Db {
     /// except System cards owned by other batches, then insert `cards` under `batch_id`.
     /// With `keep_idle`, idle-shortcut cards (never shown to the model) are left in place.
     /// Cards the user edited (`USER_EDITED_KEY`) are always left in place.
+    ///
+    /// Unlike Dayflow, only the time in [from, to) is replaced: the part of a card before `from`
+    /// or after `to` stays when it lasts at least `MIN_PIECE_SECS`. A model card often reaches a
+    /// few seconds into the next batch, and a batch can cover only the end of a long card.
     pub fn replace_cards_in_range(&self, from: i64, to: i64, cards: &[ResolvedCard], batch_id: i64, keep_idle: bool) -> Result<usize> {
         let mut c = self.c();
         let tx = c.transaction()?;
-        tx.execute(
-            &format!(
-                "UPDATE timeline_cards SET is_deleted = 1 WHERE is_deleted = 0
-                 AND ((start_ts < ?1 AND end_ts > ?2) OR (start_ts >= ?2 AND start_ts < ?1))
-                 AND (category != 'System' OR batch_id = ?3)
-                 AND (?4 = 0 OR instr(coalesce(metadata, ''), '\"idle\":') = 0)
-                 AND {NOT_USER_EDITED}"
-            ),
-            params![to, from, batch_id, keep_idle as i64],
-        )?;
+        let replaced = format!(
+            "is_deleted = 0
+             AND ((start_ts < ?1 AND end_ts > ?2) OR (start_ts >= ?2 AND start_ts < ?1))
+             AND (category != 'System' OR batch_id = ?3)
+             AND (?4 = 0 OR instr(coalesce(metadata, ''), '\"idle\":') = 0)
+             AND {NOT_USER_EDITED}"
+        );
+        let doomed: Vec<(i64, i64, i64)> = tx
+            .prepare(&format!("SELECT id, start_ts, end_ts FROM timeline_cards WHERE category != 'System' AND {replaced}"))?
+            .query_map(params![to, from, batch_id, keep_idle as i64], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        // Cards cut here no longer overlap [from, to), so the delete below leaves them alone.
+        for (id, start, end) in doomed {
+            let before = from - start >= crate::analysis::MIN_PIECE_SECS;
+            let after = end - to >= crate::analysis::MIN_PIECE_SECS;
+            if before && after {
+                tx.execute(
+                    "INSERT INTO timeline_cards (batch_id, start, end, start_ts, end_ts, day, title, summary, category, subcategory, detailed_summary, metadata)
+                     SELECT batch_id, ?1, end, ?2, end_ts, ?3, title, summary, category, subcategory, detailed_summary, metadata FROM timeline_cards WHERE id = ?4",
+                    params![timeutil::fmt_clock(to), to, timeutil::logical_day(to), id],
+                )?;
+            } else if after {
+                tx.execute(
+                    "UPDATE timeline_cards SET start = ?1, start_ts = ?2, day = ?3 WHERE id = ?4",
+                    params![timeutil::fmt_clock(to), to, timeutil::logical_day(to), id],
+                )?;
+            }
+            if before {
+                tx.execute("UPDATE timeline_cards SET end = ?1, end_ts = ?2 WHERE id = ?3", params![timeutil::fmt_clock(from), from, id])?;
+            }
+        }
+        tx.execute(&format!("UPDATE timeline_cards SET is_deleted = 1 WHERE {replaced}"), params![to, from, batch_id, keep_idle as i64])?;
         let n = insert_cards(&tx, cards, batch_id, None)?;
         tx.commit()?;
         Ok(n)

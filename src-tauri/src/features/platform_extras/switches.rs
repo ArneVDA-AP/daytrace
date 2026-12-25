@@ -200,7 +200,7 @@ pub struct RecordingState {
 }
 
 pub fn read_state(data_dir: &Path) -> Option<RecordingState> {
-    let raw = std::fs::read_to_string(data_dir.join("settings.json")).ok()?;
+    let raw = crate::config::read_settings_text(&data_dir.join("settings.json")).ok()?;
     let v: Value = serde_json::from_str(&raw).ok()?;
     Some(RecordingState {
         enabled: v.get("recordingEnabled").and_then(Value::as_bool).unwrap_or(true),

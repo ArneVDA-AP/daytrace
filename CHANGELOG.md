@@ -4,23 +4,39 @@ Each release has a `## <version>` section. When a version is tagged, rename "Unr
 number: the release workflow uses that section as the GitHub release notes, and Daytrace shows it
 in "What's new" after an update (from GitHub, or from this file when GitHub can't be reached).
 
-## Unreleased
+## 1.0.0
+
+Daytrace is an automatic timeline of your workday, for Windows. It takes a screenshot every few seconds, lets a vision model describe what you did every 15 minutes, and builds a timeline you can review, search and ask questions about. This is the first published release; the entries below are the changes since 0.3.0, which was not published as a release.
 
 ### New
-- Claude Code session cards (Settings → AI tools, off by default): with the start-card plugin for Claude Code, each finished session card (the outcome a session worked toward, its check and its grade) shows on the timeline card that covers the time the session finished, in the day's summary, and in `get_timeline` and `get_activity_detail`. When the plugin saved a drawing of a card, the timeline shows the card as the session showed it. Daytrace only reads the plugin's folder; `docs/ai-tools.md` has the details.
-- `get_time_breakdown`, `get_weekly`, `list_days` and the CLI's JSON output report `active_minutes` next to `tracked_minutes`: tracked time without the Idle category. The meaning of `tracked_minutes` does not change in this entry; see "Fixed" for how its values are now computed.
+- Claude Code session cards (Settings → AI tools, off by default): with the start-card plugin for Claude Code, each finished session card (the outcome a session worked toward, its check and its grade) shows on the timeline card that covers the time the session finished, in the day's summary, and in `get_timeline` and `get_activity_detail`. When the plugin saved a drawing of a card, the timeline shows the card as the session showed it. Sessions that ran in a temporary folder are counted, not shown. Daytrace only reads the plugin's folder; `docs/ai-tools.md` has the details.
+- `get_time_breakdown`, `get_weekly`, `list_days` and the CLI's JSON output report `active_minutes` next to `tracked_minutes`: tracked time without the Idle category.
+
+### Fixed
+- Running a newer setup by hand while Claude Code or Claude Desktop is open also replaces `daytrace-mcp.exe`. Before, the setup could not write that file while an AI tool kept it running, and the new Daytrace could be left with the old `daytrace-mcp`. Updates that Daytrace installs by itself already did this.
+- A `settings.json` that is not saved as UTF-8 (Windows PowerShell can do that) is no longer replaced by the default settings at a start, which lost your categories, private apps and provider. Daytrace keeps a copy as `settings.json.bad` and opens the setup.
+- When `settings.json` can't be read at a start (a typo in a hand edit, a file damaged by a power cut), Daytrace no longer deletes the screenshots older than 7 days. It opens the setup as before, with "keep screenshots" at 365 days until you choose a number again. A `settings.json` saved with a byte order mark (by Notepad or PowerShell) now loads as it is.
+- Analyzing a long card again while the provider can't be reached no longer replaces the whole card with a 15-minute "Processing failed" card. Only the last 15 minutes, the part that was analyzed again, show the failure; the time before it stays.
+- Leaving the PC, or an analysis that fails, no longer removes the timeline card before it. A card often reaches a few seconds into the next 15 minutes; when those became "Idle" or "Processing failed", the whole card before them, up to an hour or more, disappeared from the timeline. Now only the shared seconds go to the new card.
+- Chat with a Claude 5.5 model: a long question no longer fails with HTTP 400 after Daytrace removed older tool results or messages to keep the request small. It now also removes the model's signed thinking blocks, which are only valid for the unchanged conversation.
+- Claude Opus 5.5 and Sonnet 5.5 with "Model reasoning" set to Off: each request now has settings the model accepts. Before, Daytrace first sent a request that the model rejected; in the chat that happened in every round. Claude Haiku 4.5 and Sonnet 4.5 no longer get the effort setting they do not know.
+- When Claude declines a request, the error says so and the request is not repeated right away. Before, the timeline reported unreadable JSON and tried up to three times in a row, and the chat could show a half-written answer as if it was complete. The timeline can still try a failed part of the day again later, as it does after other failures.
+- "Test connection" leaves room for the model's thinking, so a working model that thinks first is not reported as cut off.
+- `daytrace.log` has a size limit: it rotates at 1 MB and keeps three files (`daytrace.log`, `.1`, `.2`) instead of growing without end. One log line no longer writes a card title.
+- Time totals in the AI tools (`get_time_breakdown`, `get_weekly`, `list_days`, the CLI) count only the part of a card inside the range asked for and count overlapping time once. Before, a card that began the day before was counted in full, so a day could add up to more than 24 hours.
+- The timeline no longer stores a card twice, or over its neighbour, when the model repeats a card from before the 45-minute window: a day could add up to more than 24 hours, with the same Idle range on two or three cards. `scripts/cleanup-duplicate-cards.py` cleans up cards stored before this fix (dry run by default).
+- The name of a private app is no longer sent to the model. The model gets only the times and "private app (hidden by privacy settings; not captured)".
+- `delete_activity` in the AI tools takes two calls: the first shows the activity and deletes nothing, the second deletes it with the confirmation token.
 
 ### Documented
 - `docs/privacy.md` says how much disk the 7 daily backups use (about seven times the size of the database) and how the log is limited.
+- `docs/privacy.md` says what is sent to the model, per kind of provider.
 
-### Fixed
-- Chat with a Claude 5.5 model: a long question no longer fails with HTTP 400 after Daytrace removed older tool results or messages to keep the request small. It now also removes the model's signed thinking blocks, which are only valid for the unchanged conversation.
-- Claude Opus 5.5 and Sonnet 5.5 with "Model reasoning" set to Off: each request now has settings the model accepts. Before, Daytrace first sent a request that the model rejected; in the chat that happened in every round. Claude Haiku 4.5 and Sonnet 4.5 no longer get the effort setting they do not know.
-- When Claude declines a request, the error says so and the request is not sent again. Before, the timeline reported unreadable JSON and tried up to three times, and the chat could show a half-written answer as if it was complete.
-- "Test connection" leaves room for the model's thinking, so a working model that thinks first is not reported as cut off.
-- `daytrace.log` has a size limit: it rotates at 1 MB and keeps three files (`daytrace.log`, `.1`, `.2`) instead of growing without end. One log line no longer writes a card title.
-- Time totals in the AI tools (`get_time_breakdown`, `get_weekly`, `list_days`, the CLI) count only the part of a card inside the range asked for and count overlapping time once, so one day can no longer add up to more than 24 hours (a card that began the day before was counted in full, so a day could sum to more than 24 hours).
-- The timeline no longer stores a card twice, or over its neighbour, when the model repeats a card from before the 45-minute window: a day could add up to more than 24 hours, with the same Idle range on two or three cards. `scripts/cleanup-duplicate-cards.py` cleans up cards stored before this fix (dry run by default).
+### Known limits
+- Daytrace runs on 64-bit Windows 10 and 11 only.
+- The installer is not code-signed, so Windows shows "Windows protected your PC". Choose **More info**, then **Run anyway**.
+- This release has no signed update file. An earlier build does not install it by itself: it shows a notification that opens the release page, and you download and run the installer yourself.
+- Microsoft Store apps can't be matched by the private-app list, because they are reported under a shared host process.
 
 ## 0.3.0
 
