@@ -25,9 +25,12 @@ Daytrace is an automatic timeline of your workday, for Windows. It takes a scree
 - `daytrace.log` has a size limit: it rotates at 1 MB and keeps three files (`daytrace.log`, `.1`, `.2`) instead of growing without end. One log line no longer writes a card title.
 - Time totals in the AI tools (`get_time_breakdown`, `get_weekly`, `list_days`, the CLI) count only the part of a card inside the range asked for and count overlapping time once. Before, a card that began the day before was counted in full, so a day could add up to more than 24 hours.
 - The timeline no longer stores a card twice, or over its neighbour, when the model repeats a card from before the 45-minute window: a day could add up to more than 24 hours, with the same Idle range on two or three cards. `scripts/cleanup-duplicate-cards.py` cleans up cards stored before this fix (dry run by default).
+- The name of a private app is no longer sent to the model. The model gets only the times and "private app (hidden by privacy settings; not captured)".
+- `delete_activity` in the AI tools takes two calls: the first shows the activity and deletes nothing, the second deletes it with the confirmation token.
 
 ### Documented
 - `docs/privacy.md` says how much disk the 7 daily backups use (about seven times the size of the database) and how the log is limited.
+- `docs/privacy.md` says what is sent to the model, per kind of provider.
 
 ### Known limits
 - Daytrace runs on 64-bit Windows 10 and 11 only.
