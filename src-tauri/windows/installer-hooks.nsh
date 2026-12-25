@@ -8,20 +8,8 @@
 ;
 ; Before an update installs, Daytrace moves daytrace-mcp.exe aside (daytrace-mcp.exe.<time>.old,
 ; features/platform_extras/autoupdate.rs) because an MCP client may keep it running, and removes
-; those copies when it starts. A setup started by hand does the same here, with 0-<n> for the
-; time; when that setup is cancelled, the next start of Daytrace puts the copy back. Uninstalling
-; removes the copies that are left, so the install folder can go; a copy that is still running
-; can't be removed and stays.
-
-!macro NSIS_HOOK_PREINSTALL
-  ${If} ${FileExists} "$INSTDIR\daytrace-mcp.exe"
-    StrCpy $0 0
-    ${While} ${FileExists} "$INSTDIR\daytrace-mcp.exe.0-$0.old"
-      IntOp $0 $0 + 1
-    ${EndWhile}
-    Rename "$INSTDIR\daytrace-mcp.exe" "$INSTDIR\daytrace-mcp.exe.0-$0.old"
-  ${EndIf}
-!macroend
+; those copies when it starts. Uninstalling removes the copies that are left, so the install
+; folder can go; a copy that is still running can't be removed and stays.
 
 !macro NSIS_HOOK_POSTINSTALL
   nsExec::Exec '"$INSTDIR\daytrace-mcp.exe" link'
