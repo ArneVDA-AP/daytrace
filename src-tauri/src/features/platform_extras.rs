@@ -109,7 +109,8 @@ pub enum Install {
     /// A settings file of this version.
     Current,
     /// A settings file that does not parse (a typo in a hand edit, a value a newer version
-    /// wrote). It is kept as `settings.json.bad` and recording waits in the setup.
+    /// wrote) or can't be read. It is kept as `settings.json.bad` and recording waits in the
+    /// setup.
     Damaged,
 }
 
@@ -134,7 +135,15 @@ const K_SETTINGS_DAMAGED: &str = "settings_damaged";
 
 /// Runs before the recorder starts.
 pub fn init(state: &AppState) {
-    let raw = crate::config::read_settings_text(&state.paths.settings).ok();
+    let raw = match crate::config::read_settings_text(&state.paths.settings) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // There is a file, but it is not UTF-8 or another program holds it: damaged, not missing.
+        Err(e) => {
+            log::error!("settings.json could not be opened as text: {e}");
+            Some(String::new())
+        }
+    };
     let has_recordings = state.db.conn().query_row("SELECT EXISTS(SELECT 1 FROM screenshots)", [], |r| r.get::<_, bool>(0)).unwrap_or(false);
     match classify_install(raw.as_deref(), has_recordings) {
         Install::Fresh => kv_set(state, K_WHATS_NEW, env!("CARGO_PKG_VERSION")),
@@ -995,6 +1004,41 @@ mod tests {
         init(&st);
         assert!(!dir.path().join("settings.json.bad").exists(), "the file is not damaged");
         assert_eq!((st.settings().onboarding_completed, st.settings().retention_days), (true, 90));
+    }
+
+    /// The fault: a settings file that is not UTF-8 (saved as ANSI by Windows PowerShell, with an
+    /// "é" in a category name) counted as no file at all. On an install with recordings the
+    /// default settings were then saved over it, without a copy.
+    #[test]
+    fn settings_that_are_not_utf8_are_kept() {
+        let (dir, st) = state();
+        st.db.insert_screenshot(1_800_000_000, "", 0, 0, Some("code"), None, None, None).unwrap();
+        let ansi = b"{\"onboardingCompleted\":true,\"retentionDays\":90,\"outputLanguage\":\"Fran\xe7ais, caf\xe9\"}";
+        std::fs::write(dir.path().join("settings.json"), ansi).unwrap();
+        let st = { drop(st); AppState::new(Paths::new(dir.path().to_path_buf()).unwrap()).unwrap() };
+        init(&st);
+        assert_eq!(std::fs::read(dir.path().join("settings.json")).unwrap(), ansi, "not overwritten at startup");
+        assert_eq!(std::fs::read(dir.path().join("settings.json.bad")).expect("a copy is kept"), ansi);
+        assert!(!st.settings().onboarding_completed, "the setup opens");
+    }
+
+    /// The fault: a settings file that another program holds open at the start counted as no file
+    /// too, so Daytrace went on recording with the default settings: no private apps, 7 days.
+    #[cfg(windows)]
+    #[test]
+    fn locked_settings_are_not_taken_for_a_missing_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, st) = state();
+        st.db.insert_screenshot(1_800_000_000, "", 0, 0, Some("code"), None, None, None).unwrap();
+        let path = dir.path().join("settings.json");
+        let text = r#"{"onboardingCompleted":true,"retentionDays":90,"blockedApps":["keepass"]}"#;
+        std::fs::write(&path, text).unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let st = { drop(st); AppState::new(Paths::new(dir.path().to_path_buf()).unwrap()).unwrap() };
+        init(&st);
+        drop(lock);
+        assert!(!pause::recording_allowed(&st.settings()), "recording goes on with the default settings");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
 
     #[test]

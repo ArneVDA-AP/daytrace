@@ -14,6 +14,7 @@ in "What's new" after an update (from GitHub, or from this file when GitHub can'
 - `docs/privacy.md` says how much disk the 7 daily backups use (about seven times the size of the database) and how the log is limited.
 
 ### Fixed
+- A `settings.json` that is not saved as UTF-8 (Windows PowerShell can do that) is no longer replaced by the default settings at a start, which lost your categories, private apps and provider. Daytrace keeps a copy as `settings.json.bad` and opens the setup.
 - When `settings.json` can't be read at a start (a typo in a hand edit, a file damaged by a power cut), Daytrace no longer deletes the screenshots older than 7 days. It opens the setup as before, with "keep screenshots" at 365 days until you choose a number again. A `settings.json` saved with a byte order mark (by Notepad or PowerShell) now loads as it is.
 - Analyzing a long card again while the provider can't be reached no longer replaces the whole card with a 15-minute "Processing failed" card. Only the last 15 minutes, the part that was analyzed again, show the failure; the time before it stays.
 - Leaving the PC, or an analysis that fails, no longer removes the timeline card before it. A card often reaches a few seconds into the next 15 minutes; when those became "Idle" or "Processing failed", the whole card before them, up to an hour or more, disappeared from the timeline. Now only the shared seconds go to the new card.
