@@ -14,8 +14,6 @@
 
 use super::queries::{self as q, QueryError, Source};
 use serde_json::{json, Value};
-use std::collections::hash_map::DefaultHasher;
-use std::hash::{Hash, Hasher};
 use std::io::{BufRead, Write};
 
 /// Newest protocol version this server speaks (the one Dayflow uses).
@@ -260,15 +258,6 @@ fn int_arg(args: &Value, key: &str) -> Option<i64> {
     }
 }
 
-/// Ties the confirmation of a delete to the card as it was shown: when its time, title or category
-/// changes after the preview, the token no longer matches. It is not a secret. `DefaultHasher::new()`
-/// has fixed keys, so every process of the same build computes the same token.
-fn delete_token(a: &q::Activity) -> String {
-    let mut h = DefaultHasher::new();
-    (a.record_id, a.start, a.end, &a.title, &a.category).hash(&mut h);
-    format!("{:016x}", h.finish())
-}
-
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
@@ -338,7 +327,10 @@ impl Server {
             "list_days" => self.days(args),
             "delete_activity" if !self.chat => match self.delete_preview(args) {
                 Ok(Some(preview)) => Ok(preview),
-                Ok(None) => return self.write("activity_delete", &json!({"record_id": int_arg(args, "record_id")})),
+                Ok(None) => {
+                    let args = json!({"record_id": int_arg(args, "record_id"), "confirm_token": str_arg(args, "confirm_token")});
+                    return self.write("activity_delete", &args);
+                }
                 Err(e) => Err(e),
             },
             _ => match WRITE_TOOLS.iter().find(|(tool, _)| *tool == name) {
@@ -360,7 +352,7 @@ impl Server {
             return Err(QueryError::Invalid(super::writes::EDITS_OFF.into()));
         }
         let (conn, a) = self.record(args)?;
-        let token = delete_token(&a);
+        let token = q::delete_token(&a);
         match str_arg(args, "confirm_token") {
             Some(t) if t == token => return Ok(None),
             Some(_) => {

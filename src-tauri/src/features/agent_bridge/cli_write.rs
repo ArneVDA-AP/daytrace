@@ -3,8 +3,9 @@
 //! tools/dayflow-cli WriteCommands.swift and `dayflow link` / `unlink` (MIT, (c) 2025 Jerry Liu).
 //!
 //! Writes travel to the running app over the bridge and need "Allow edits". Reversible edits just
-//! happen; destructive ones (activity delete, category remove) ask first in a terminal and need
-//! `--yes` otherwise, because deleting an activity also removes its observations.
+//! happen; destructive ones ask first in a terminal. Otherwise a category remove needs `--yes`, and
+//! an activity delete, which also removes its observations, needs the `--confirm-token` that the
+//! first call printed with the activity.
 //!
 //! Exit codes here: 4 edits off · 6 Daytrace not running (Dayflow uses 5, which Daytrace's reads
 //! already use for "no data").
@@ -39,8 +40,7 @@ fn request(inv: &Invocation, cmd: &WriteCmd) -> Result<(&'static str, Value, Opt
         WriteCmd::Activity { sub, id } => {
             let id: i64 = id.as_deref().and_then(|s| s.trim().parse().ok()).ok_or_else(|| usage(format!("Usage: daytrace-mcp cli timeline {sub} <record-id>")))?;
             if sub == "delete" {
-                let ask = format!("Delete activity {id}? Its observations are removed too; this can't be fully undone.");
-                return Ok(("activity_delete", json!({"record_id": id}), Some(ask)));
+                return Ok(("activity_delete", json!({"record_id": id}), None));
             }
             let mut args = json!({"record_id": id});
             if let Some(t) = &inv.title {
@@ -101,12 +101,40 @@ fn request(inv: &Invocation, cmd: &WriteCmd) -> Result<(&'static str, Value, Opt
     }
 }
 
+/// The token for a delete: given by the caller, or that of the activity just shown and confirmed in
+/// the terminal. None when the user said no. `--yes` alone deletes nothing.
+fn delete_confirmation(inv: &Invocation, args: &Value, source: &Source, confirm: Confirm) -> Result<Option<String>, Failure> {
+    if let Some(token) = &inv.confirm_token {
+        return Ok(Some(token.clone()));
+    }
+    use super::queries as q;
+    let id = args["record_id"].as_i64().unwrap_or_default();
+    let a = source
+        .open()
+        .and_then(|c| q::fetch_activity(&c, id))
+        .map_err(|e| usage(e.message()))?
+        .ok_or_else(|| Failure { code: "not_found", message: format!("No activity with ID {id}."), exit: 1 })?;
+    let shown = format!("activity {id}, \"{}\" ({}), {} to {}", a.title, a.category, q::iso(a.start), q::iso(a.end));
+    let answer = if inv.yes { None } else { confirm(&format!("Delete {shown}? Its observations are removed too; this can't be fully undone.")) };
+    match answer {
+        Some(true) => Ok(Some(q::delete_token(&a))),
+        Some(false) => Ok(None),
+        None => Err(usage(format!("Nothing was deleted. This is {shown}. To delete it, run the command again with --confirm-token {}", q::delete_token(&a)))),
+    }
+}
+
 fn execute(inv: &Invocation, cmd: &WriteCmd, source: &Source, send: Sender, confirm: Confirm) -> Result<Option<Value>, Failure> {
     let (operation, args, ask) = request(inv, cmd)?;
     if !source.edits_enabled() {
         return Err(Failure { code: "edits_disabled", message: "Editing is off. Turn on \"Allow edits\" in Daytrace, under Settings > AI tools.".into(), exit: EXIT_EDITS_OFF });
     }
-    if let Some(question) = ask {
+    let mut args = args;
+    if operation == "activity_delete" {
+        match delete_confirmation(inv, &args, source, confirm)? {
+            Some(token) => args["confirm_token"] = json!(token),
+            None => return Ok(None),
+        }
+    } else if let Some(question) = ask {
         if !inv.yes {
             match confirm(&question) {
                 None => return Err(usage("This is destructive. Run it again with --yes to confirm.")),
@@ -239,7 +267,7 @@ mod tests {
     fn destructive_writes_ask_first() {
         let (_d, s) = src(true);
         // Not a terminal and no --yes: refused, nothing sent.
-        let (code, _, err, sent) = go("cli timeline delete 12", &s, None);
+        let (code, _, err, sent) = go("cli categories remove Music", &s, None);
         assert_eq!(code, 2);
         assert!(err.contains("--yes"));
         assert!(sent.is_empty());
@@ -249,12 +277,31 @@ mod tests {
         assert!(sent.is_empty());
         // Confirmed, or --yes.
         assert_eq!(go("cli categories remove Music", &s, Some(true)).3.len(), 1);
-        let (code, _, _, sent) = go("cli timeline delete 12 --yes", &s, None);
+        assert_eq!(go("cli categories remove Music --yes", &s, None).3.len(), 1);
+        let (code, _, _, sent) = go("cli timeline delete 12 --confirm-token t", &s, None);
         assert_eq!((code, sent[0].0.as_str()), (0, "activity_delete"));
         // The app's errors come through with their exit codes.
-        let (code, _, err, _) = go("cli timeline delete 9 --yes --json", &s, None);
+        let (code, _, err, _) = go("cli timeline delete 9 --confirm-token t --json", &s, None);
         assert_eq!(code, 1);
         assert_eq!(serde_json::from_str::<Value>(&err).unwrap()["error"]["code"], "not_found");
+    }
+
+    /// Catches: `--yes` or a call outside a terminal deletes an activity that was never shown.
+    #[test]
+    fn an_activity_delete_shows_the_activity_first() {
+        let f = super::super::queries::fixture::build();
+        std::fs::write(f.dir.path().join("settings.json"), r#"{"allowAgentEdits":true}"#).unwrap();
+        let id = f.ids[0];
+        let token = super::super::queries::delete_token(&super::super::queries::fetch_activity(&f.source.open().unwrap(), id).unwrap().unwrap());
+        for line in [format!("cli timeline delete {id} --yes"), format!("cli timeline delete {id}")] {
+            let (code, _, err, sent) = go(&line, &f.source, None);
+            assert_eq!(code, 2);
+            assert!(err.contains("Write the parser") && err.contains(&token), "{err}");
+            assert!(sent.is_empty(), "{line} was sent");
+        }
+        let (_, _, _, sent) = go(&format!("cli timeline delete {id}"), &f.source, Some(true));
+        assert_eq!(sent[0].1, json!({"record_id": id, "confirm_token": token}));
+        assert!(go(&format!("cli timeline delete {id}"), &f.source, Some(false)).3.is_empty());
     }
 
     #[test]
