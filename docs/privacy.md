@@ -6,15 +6,15 @@ Screenshots, the timeline database and logs stay in `%APPDATA%\dev.daytrace.app`
 
 In the Detailed mode, a cloud provider gets up to 15 screenshots per batch with their times, at most 720 pixels high. A text request follows with screen descriptions and cards of the last 45 minutes (up to 2 hours around a long card), your categories and their descriptions, the output language and your prompt edits. The Lightweight mode sends screenshots one by one (up to 29), then similar text.
 
-The Claude Code and Codex CLIs get up to 15 screenshots (at most 1080 pixels high) as temporary files, with earlier cards, your categories and the output language.
+The Claude Code and Codex CLIs get up to 15 screenshots (at most 1080 pixels high) as temporary files, with earlier cards, your categories and the output language. When that request fails, Daytrace can use the two steps above with the same CLI, so it then also gets screen descriptions and your prompt edits.
 
 Ollama and LM Studio get the same kind of content on your own PC; none of it leaves unless you set another server address or a cloud fallback provider.
 
-No screenshot is taken while a private app is in front, and its window is painted over when visible behind another. The model gets only the times and "private app (hidden by privacy settings; not captured)". The app's name stays in the local database, for Daytrace's own views. Time away is sent as time without input; a batch spent entirely away is not sent.
+No screenshot is taken while a private app is in front, and its window is painted over when visible behind another. For that time the model gets only the times and "private app (hidden by privacy settings; not captured)". The app's name stays in the local database, for Daytrace's own views. Time away is sent as time without input; a batch spent entirely away is not sent.
 
 Recaps send cards; chat answers also send screen notes and app and window names (private apps only as minutes); neither sends screenshots. [AI tools](ai-tools.md) you connect can read activities, time per category, recaps and screen notes.
 
-Daytrace does not add your name to analysis requests, but screenshots can show it and file paths sent to Claude Code usually contain your Windows user name. A screenshot of another app can show anything on screen. Cards from earlier versions can name a private app, as those told the model the name.
+Daytrace does not add your name to analysis requests, but screenshots can show it and file paths sent to Claude Code usually contain your Windows user name. A screenshot of another app can show anything on screen. Cards and screen descriptions made by earlier versions can name a private app, as those versions told the model the name. Daytrace still sends that text: with analysis requests (up to 2 hours back), in chat answers and recaps, and to AI tools you connect. When you mark an app as private, what was recorded before keeps its name and window titles, and chat can send those.
 
 The Agents section downloads AgentPlayback from npm on its first start and lets it fetch a price list from GitHub; its dashboard is served on 127.0.0.1 only and its data stays in the `agents` folder of the data folder. Daytrace serves the dashboard through a small proxy that answers only requests for 127.0.0.1 and refuses requests from other sites; while it runs, other accounts on the same PC can open it too. Links in it open in your browser.
 
