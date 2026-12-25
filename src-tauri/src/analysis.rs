@@ -467,9 +467,9 @@ fn write_idle_card(state: &AppState, batch: &Batch, stats: &crate::batching::Idl
     let settings = state.settings();
     let idle_name = settings.categories.iter().find(|c| c.is_idle).map(|c| c.name.clone()).unwrap_or_else(|| "Idle".into());
     let mut start = batch.start_ts;
-    // Merge with the card right before only when it is an Idle card the user did not edit; an
-    // edited card in between ends the Idle stretch.
-    if let Some(prev) = state.db.last_card_ending_by(batch.start_ts)? {
+    // Merge with the card right before only when it is an Idle card the user did not edit. Any
+    // other card in between ends the Idle stretch, also one that reaches into this batch.
+    if let Some(prev) = state.db.last_card_starting_before(batch.start_ts)? {
         let gap = batch.start_ts - prev.end_ts;
         let edited = state.db.user_edited_card_ids(prev.start_ts, prev.end_ts.max(prev.start_ts + 1))?.contains(&prev.id);
         if !edited && is_idle_card(&prev, &idle_name) && (0..300).contains(&gap) && logical_day(prev.start_ts) == logical_day(batch.start_ts) {
@@ -1103,6 +1103,30 @@ mod rewrite_tests {
         let kept = cards.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("the card before the break is gone: {cards:?}"));
         assert_eq!((kept.start_ts, kept.end_ts), (start, next), "it ends where the break starts");
         assert_eq!(kept.end, fmt_clock(next));
+    }
+
+    /// The fault: a short work card between an Idle card and a break disappeared, because the
+    /// break's Idle card merged with the Idle card before the work card and covered it.
+    #[tokio::test]
+    async fn away_batch_keeps_a_short_card_after_an_idle_card() {
+        let (d, st) = state();
+        let t0 = base() + 5;
+        let b = batch(&st, d.path(), t0, 0);
+        let (start, end) = crate::llm::one_step::window_bounds(t0, t0 + 900);
+        let next = t0 + 910;
+        let back = next - 240;
+        let mut idle = act("Idle", start, back);
+        idle.category = "Idle".into();
+        let before = put(&st, b, idle, start, back);
+        let work = put(&st, b, act("Short work", back, end), back, end);
+        let away = batch(&st, d.path(), next, 91);
+        let bt = st.db.batch(away).unwrap().unwrap();
+        assert!(process_batch(&st, &bt).await.unwrap());
+        let cards = live(&st);
+        let got: Vec<(i64, String, i64, i64)> = cards.iter().map(|c| (c.id, c.title.clone(), c.start_ts - start, c.end_ts - start)).collect();
+        assert!(got.contains(&(work, "Short work".into(), back - start, next - start)), "the short work card is gone or has other times: {got:?}");
+        assert!(got.contains(&(before, "Idle".into(), 0, back - start)), "the Idle card before it changed: {got:?}");
+        assert!(cards.iter().any(|c| c.is_idle_shortcut && (c.start_ts, c.end_ts) == (next, next + 900)), "the break has its own Idle card: {got:?}");
     }
 
     /// The fault: the same loss when the next batch fails (offline, a usage limit): the "failed"

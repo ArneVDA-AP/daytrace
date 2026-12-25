@@ -731,13 +731,13 @@ impl Db {
             .optional()?)
     }
 
-    /// The most recent live card ending at or before `ts`, edited or not (an Idle card merges only
-    /// with an unedited Idle card right before it, never across an edited card).
-    pub fn last_card_ending_by(&self, ts: i64) -> Result<Option<StoredCard>> {
+    /// The live card that starts last before `ts`, edited or not. It may reach past `ts`: a card
+    /// often ends a few seconds into the next batch, and an Idle card must not merge across it.
+    pub fn last_card_starting_before(&self, ts: i64) -> Result<Option<StoredCard>> {
         Ok(self
             .c()
             .query_row(
-                &format!("SELECT {CARD_COLS} FROM timeline_cards WHERE is_deleted = 0 AND end_ts <= ? ORDER BY end_ts DESC, id DESC LIMIT 1"),
+                &format!("SELECT {CARD_COLS} FROM timeline_cards WHERE is_deleted = 0 AND start_ts < ? ORDER BY start_ts DESC, id DESC LIMIT 1"),
                 [ts],
                 card_from_row,
             )
