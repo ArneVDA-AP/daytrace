@@ -48,10 +48,11 @@ pub fn load_frame(path: &str) -> Result<Part> {
     Ok(Part::Jpeg { b64: b64.encode(crate::imaging::encode_jpeg(&rgb, 85)?), w, h })
 }
 
-/// Text that stands in for a shot without an image.
+/// Text that stands in for a shot without an image. It goes to the model, so it never names a
+/// private app.
 fn hidden_note(shot: &Shot) -> Option<String> {
-    if let Some(app) = &shot.hidden_app {
-        return Some(format!("{app} window (hidden by privacy settings; not captured)"));
+    if shot.hidden_app.is_some() {
+        return Some("private app (hidden by privacy settings; not captured)".into());
     }
     if shot.skip_reason.as_deref() == Some(crate::db::SKIP_IDLE) {
         return Some("screen not captured: no keyboard or mouse input (user away)".into());
@@ -308,6 +309,27 @@ where
     Err(last)
 }
 
+/// One line per stretch of shots without an image (away, private app), with the time the stretch
+/// starts. The times in the text count from `first`.
+fn cloud_stretch_lines(shots: &[Shot], first: i64) -> Vec<(i64, String)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < shots.len() {
+        let Some(note) = hidden_note(&shots[i]) else {
+            i += 1;
+            continue;
+        };
+        let mut j = i;
+        while j + 1 < shots.len() && hidden_note(&shots[j + 1]).as_deref() == Some(note.as_str()) {
+            j += 1;
+        }
+        let (a, b) = (shots[i].captured_at - first, shots[j].captured_at - first);
+        out.push((shots[i].captured_at, format!("From {} to {}: [{note}]", fmt_hhmmss(a), fmt_hhmmss(b))));
+        i = j + 1;
+    }
+    out
+}
+
 /// Cloud path transcription (Dayflow OpenAICompatibleProvider.transcribeScreenshots).
 pub async fn transcribe_cloud(ctx: &Ctx<'_>, shots: &[Shot]) -> Result<Vec<Observation>> {
     let (first, last) = match (shots.first(), shots.last()) {
@@ -344,20 +366,7 @@ pub async fn transcribe_cloud(ctx: &Ctx<'_>, shots: &[Shot]) -> Result<Vec<Obser
         }
     }
     // Stretches without images (away, private app) become one line each.
-    let mut i = 0;
-    while i < shots.len() {
-        let Some(note) = hidden_note(&shots[i]) else {
-            i += 1;
-            continue;
-        };
-        let mut j = i;
-        while j + 1 < shots.len() && hidden_note(&shots[j + 1]).as_deref() == Some(note.as_str()) {
-            j += 1;
-        }
-        let (a, b) = (shots[i].captured_at - first, shots[j].captured_at - first);
-        entries.push((shots[i].captured_at, vec![Part::Text(format!("From {} to {}: [{note}]", fmt_hhmmss(a), fmt_hhmmss(b)))]));
-        i = j + 1;
-    }
+    entries.extend(cloud_stretch_lines(shots, first).into_iter().map(|(t, line)| (t, vec![Part::Text(line)])));
     entries.sort_by_key(|(t, _)| *t);
     let valid = entries.len();
     if valid == 0 {
@@ -776,6 +785,55 @@ mod tests {
             distractions: None,
             app_sites: None,
         }
+    }
+
+    /// A made-up shot as the recorder stores it: a private app has its name in `app_name` and
+    /// `hidden_app` and no image; any other app has an image.
+    pub(super) fn f8_shot(captured_at: i64, app: &str, private: bool) -> Shot {
+        Shot {
+            id: captured_at,
+            captured_at,
+            file_path: if private { String::new() } else { "C:/f8/none.jpg".into() },
+            idle_seconds: 0,
+            app_name: Some(app.into()),
+            window_title: None,
+            hidden_app: private.then(|| app.into()),
+            skip_reason: None,
+            is_deleted: false,
+        }
+    }
+
+    // Catches: the app name formatted into the note, and a fix that returns None and so drops the stretch.
+    #[test]
+    fn f8_name_hidden_note_has_no_app_name() {
+        let note = hidden_note(&f8_shot(0, "KeePassXC-f8", true));
+        assert!(!note.as_deref().unwrap_or_default().contains("KeePassXC-f8"), "the note names the private app: {note:?}");
+        assert!(note.is_some(), "a private shot must keep its note");
+    }
+
+    // Catches: a changed wording that the docs no longer match.
+    #[test]
+    fn f8_name_note_is_the_agreed_text() {
+        let note = hidden_note(&f8_shot(0, "KeePassXC-f8", true));
+        assert_eq!(note.as_deref(), Some("private app (hidden by privacy settings; not captured)"));
+    }
+
+    // Guard, passes before and after the fix. Catches: a fix that removes all notes, the away note included.
+    #[test]
+    fn f8_name_away_note_is_kept() {
+        let away = Shot { app_name: None, hidden_app: None, skip_reason: Some(crate::db::SKIP_IDLE.into()), ..f8_shot(0, "", true) };
+        assert_eq!(hidden_note(&away).as_deref(), Some("screen not captured: no keyboard or mouse input (user away)"));
+    }
+
+    // Catches: a formatting path in the cloud request that reads the app name itself, and a lost stretch.
+    #[test]
+    fn f8_name_cloud_lines_have_no_app_name() {
+        let shots = [f8_shot(100, "KeePassXC-f8", true), f8_shot(110, "KeePassXC-f8", true), f8_shot(120, "Editor-f8", false), f8_shot(130, "VaultApp-f8", true)];
+        let lines = cloud_stretch_lines(&shots, 100);
+        let text = lines.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join("\n");
+        assert!(!text.contains("KeePassXC-f8") && !text.contains("VaultApp-f8"), "a line names a private app: {text}");
+        let note = "private app (hidden by privacy settings; not captured)";
+        assert_eq!(lines, [(100, format!("From 00:00:00 to 00:00:10: [{note}]")), (130, format!("From 00:00:30 to 00:00:30: [{note}]"))]);
     }
 
     #[test]

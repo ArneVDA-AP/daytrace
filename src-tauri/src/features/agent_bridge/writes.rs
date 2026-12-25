@@ -373,6 +373,12 @@ fn activity_update(state: &AppState, args: &Value) -> Result<Value, BridgeError>
 
 fn activity_delete(state: &AppState, args: &Value) -> Result<Value, BridgeError> {
     let id = record_id(args)?;
+    // Every caller shows the activity first: the token must match the card as it is now.
+    let card = super::queries::fetch_activity(&state.db.conn(), id).map_err(|e| BridgeError::new("internal", e.message()))?;
+    let card = card.ok_or_else(|| BridgeError::new("not_found", format!("No activity with ID {id}.")))?;
+    if args.get("confirm_token").and_then(Value::as_str) != Some(super::queries::delete_token(&card).as_str()) {
+        return Err(invalid("Nothing was deleted. The confirm_token is missing or does not match this activity as it is now."));
+    }
     if !cards::delete_card(&state.db, id).map_err(internal)? {
         return Err(BridgeError::new("not_found", format!("No activity with ID {id}.")));
     }
@@ -600,7 +606,15 @@ mod tests {
         assert_eq!(err(handle(&st, "activity_update", &json!({"title": "x"}))).message, "record_id is required.");
         assert_eq!(err(handle(&st, "activity_update", &json!({"record_id": 999, "title": "x"}))).message, "No activity with ID 999.");
 
-        let (v, _) = handle(&st, "activity_delete", &json!({"record_id": id.to_string()})).unwrap();
+        // Catches: the handler deletes by id only, or takes the token of an earlier state.
+        let token = |st: &AppState| super::super::queries::delete_token(&super::super::queries::fetch_activity(&st.db.conn(), id).unwrap().unwrap());
+        let old = token(&st);
+        handle(&st, "activity_update", &json!({"record_id": id, "title": "Newer"})).unwrap();
+        for args in [json!({"record_id": id}), json!({"record_id": id, "confirm_token": "x"}), json!({"record_id": id, "confirm_token": old})] {
+            assert_eq!(err(handle(&st, "activity_delete", &args)).code, "invalid_argument");
+            assert!(live(&st, id).is_ok(), "the card stays");
+        }
+        let (v, _) = handle(&st, "activity_delete", &json!({"record_id": id.to_string(), "confirm_token": token(&st)})).unwrap();
         assert_eq!(v["message"], format!("Deleted activity {id}"));
         assert_eq!(err(handle(&st, "activity_delete", &json!({"record_id": id}))).code, "not_found");
         assert_eq!(err(handle(&st, "activity_update", &json!({"record_id": id, "title": "x"}))).code, "not_found");

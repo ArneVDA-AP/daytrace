@@ -393,6 +393,16 @@ pub fn categories_json(totals: &[(String, i64)]) -> (i64, Value) {
     (tracked, Value::Array(list))
 }
 
+/// Ties the confirmation of a delete to the card as it was shown: when its time, title or category
+/// changes after the preview, the token no longer matches. It is not a secret. `DefaultHasher::new()`
+/// has fixed keys, so every process of the same build computes the same token.
+pub fn delete_token(a: &Activity) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (a.record_id, a.start, a.end, &a.title, &a.category).hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
 /// One activity as JSON (Dayflow's json(for:detailed:), plus the Daytrace day).
 pub fn activity_json(a: &Activity, detailed: bool) -> Value {
     let mut o = Map::new();

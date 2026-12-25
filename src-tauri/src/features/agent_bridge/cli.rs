@@ -74,13 +74,15 @@ pub struct Invocation {
     pub chat: bool,
     /// Confirms a destructive write without asking.
     pub yes: bool,
+    /// The token that a refused `timeline delete` printed with the activity.
+    pub confirm_token: Option<String>,
     pub title: Option<String>,
     pub color: Option<String>,
     pub focus_minutes: Option<String>,
     pub distraction_limit: Option<String>,
 }
 
-const VALUE_FLAGS: &[&str] = &["--category", "--from", "--to", "--db", "--limit", "--title", "--color", "--focus-minutes", "--distraction-limit-minutes"];
+const VALUE_FLAGS: &[&str] = &["--category", "--from", "--to", "--db", "--limit", "--title", "--color", "--focus-minutes", "--distraction-limit-minutes", "--confirm-token"];
 const BOOL_FLAGS: &[&str] = &["--json", "--summary", "--detailed", "--force", "--help", "--version", "--yes", "--chat"];
 
 pub const HELP: &str = "daytrace-mcp — your Daytrace timeline for AI tools and the terminal
@@ -113,13 +115,14 @@ Recording (hands the switch to the running Daytrace, or starts it in the tray)
 Editing (needs Daytrace running, with \"Allow edits\" on in Settings > AI tools)
   timeline update <id> --title <text> | --category <name>
   timeline delete <id>       Asks first; also removes its observations
+    --confirm-token <token>  Outside a terminal: the token that the first call printed
   categories add <name> [--color <hex>]
   categories rename <old> <new>
   categories color <name> <hex>
   categories describe <name> <text>
   categories remove <name>   Asks first; past activities keep the name
   goal set [YYYY-MM-DD] --focus-minutes <n> [--distraction-limit-minutes <n>]
-    --yes                    Confirm a delete without asking
+    --yes                    Remove a category without asking
 
 Setup
   link                       Add the daytrace-mcp folder to your PATH
@@ -147,6 +150,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         limit: None,
         chat: false,
         yes: false,
+        confirm_token: None,
         title: None,
         color: None,
         focus_minutes: None,
@@ -178,6 +182,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                     "--to" => inv.to = Some(value),
                     "--db" => inv.db = Some(value),
                     "--title" => inv.title = Some(value),
+                    "--confirm-token" => inv.confirm_token = Some(value),
                     "--color" => inv.color = Some(value),
                     "--focus-minutes" => inv.focus_minutes = Some(value),
                     "--distraction-limit-minutes" => inv.distraction_limit = Some(value),
