@@ -257,7 +257,7 @@ pub fn resolve_citation(db: &Db, id: i64) -> Result<Option<Citation>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::features::chat::tools::tests::{ctx, ts};
+    use crate::features::chat::tools::tests::ctx;
 
     #[test]
     fn conversation_round_trip() {
@@ -314,13 +314,13 @@ mod tests {
         let first = c.db.cards_for_day("2026-10-16").unwrap()[0].clone();
         let live = resolve_citation(&c.db, first.id).unwrap().unwrap();
         assert_eq!(live.card_id, Some(first.id));
-        // A later analysis replaces the 9:00 card with a new one covering 9:00-10:00.
+        // A later analysis replaces the 9:00 card with a new one over the same time.
         let shots = c.db.screenshots_in_range(0, i64::MAX).unwrap();
         let b = c.db.create_batch(&shots[..1]).unwrap();
         let mut repl = first.to_activity();
         repl.title = "Rewritten".into();
-        let rc = crate::db::ResolvedCard { start_ts: ts(16, 9, 0), end_ts: ts(16, 10, 0), card: repl, idle_meta: None };
-        c.db.replace_cards_in_range(ts(16, 9, 0), ts(16, 10, 0), &[rc], b, true).unwrap();
+        let rc = crate::db::ResolvedCard { start_ts: first.start_ts, end_ts: first.end_ts, card: repl, idle_meta: None };
+        c.db.replace_cards_in_range(first.start_ts, first.end_ts, &[rc], b, true).unwrap();
         let moved = resolve_citation(&c.db, first.id).unwrap().unwrap();
         assert_ne!(moved.card_id, Some(first.id));
         assert_eq!(moved.title, "Rewritten");

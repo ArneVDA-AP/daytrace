@@ -397,7 +397,7 @@ async fn run_pipeline(state: &AppState, batch: &Batch, shots: &[crate::db::Shot]
 }
 
 /// Pieces shorter than this are dropped when a card is split.
-const MIN_PIECE_SECS: i64 = 60;
+pub(crate) const MIN_PIECE_SECS: i64 = 60;
 
 /// Cuts the time inside `avoid` out of each card: a card around such a span becomes a card
 /// before it and a card after it (with the same text). Returns each piece and whether its card
@@ -1055,6 +1055,81 @@ mod rewrite_tests {
         assert!(process_batch(&st, &bt).await.unwrap());
         let got: Vec<(String, i64, i64)> = live(&st).into_iter().map(|c| (c.title, c.start_ts - t0, c.end_ts - t0)).collect();
         assert_eq!(got, vec![("Planning".to_string(), 900, 1800)]);
+    }
+
+    /// A worked batch whose card ends one minute after the last screenshot's minute, as the CLI
+    /// providers write it, so the card reaches into the batch that starts ten seconds later.
+    /// Returns the card's id, its start and the start of the next batch.
+    fn card_reaching_into_the_next_batch(st: &AppState, dir: &std::path::Path) -> (i64, i64, i64) {
+        let t0 = base() + 5;
+        let b = batch(st, dir, t0, 0);
+        let (start, end) = crate::llm::one_step::window_bounds(t0, t0 + 900);
+        let next = t0 + 910;
+        assert!(start < t0 && end > next, "the card overlaps the next batch");
+        (put(st, b, act("Before the break", start, end), start, end), start, next)
+    }
+
+    /// The fault: the card before a break disappeared as soon as the break got its Idle card,
+    /// because it reached a few seconds into it. It has to stay, up to where the break starts.
+    #[tokio::test]
+    async fn away_batch_keeps_the_card_that_ends_on_the_next_minute() {
+        let (d, st) = state();
+        let (id, start, next) = card_reaching_into_the_next_batch(&st, d.path());
+        let away = batch(&st, d.path(), next, 91);
+        let bt = st.db.batch(away).unwrap().unwrap();
+        assert!(process_batch(&st, &bt).await.unwrap());
+        let cards = live(&st);
+        assert!(cards.iter().any(|c| c.is_idle_shortcut && (c.start_ts, c.end_ts) == (next, next + 900)), "the break has its Idle card: {cards:?}");
+        let kept = cards.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("the card before the break is gone: {cards:?}"));
+        assert_eq!((kept.start_ts, kept.end_ts), (start, next), "it ends where the break starts");
+        assert_eq!(kept.end, fmt_clock(next));
+    }
+
+    /// The fault: the same loss when the next batch fails (offline, a usage limit): the "failed"
+    /// card replaced the good card before it.
+    #[test]
+    fn failed_batch_keeps_the_card_that_ends_on_the_next_minute() {
+        let (d, st) = state();
+        let (id, start, next) = card_reaching_into_the_next_batch(&st, d.path());
+        let failed = batch(&st, d.path(), next, 0);
+        write_error_card(&st, &st.db.batch(failed).unwrap().unwrap(), "HTTP 529: overloaded").unwrap();
+        let cards = live(&st);
+        assert!(cards.iter().any(|c| c.title == ERROR_TITLE), "the failed batch has its card: {cards:?}");
+        let kept = cards.iter().find(|c| c.id == id).unwrap_or_else(|| panic!("the card before the failed batch is gone: {cards:?}"));
+        assert_eq!((kept.start_ts, kept.end_ts), (start, next));
+    }
+
+    /// The fault: a card written over part of another one removed all of that other card. Both
+    /// ends that stick out have to stay, each with its own times and day; a rest shorter than a
+    /// minute goes.
+    #[test]
+    fn replacing_part_of_a_card_keeps_what_lies_outside() {
+        let (d, st) = state();
+        // 4 AM, where a day ends, is the end of the replaced hour: the rest after it is on the next day.
+        let day = crate::timeutil::logical_day(now_ts() - 3 * 86400);
+        let to = crate::timeutil::logical_day_bounds(&day).unwrap().1;
+        let from = to - 3600;
+        let b = batch(&st, d.path(), from, 0);
+        let long = put(&st, b, act("Night shift", from - 1800, to + 1200), from - 1800, to + 1200);
+        write_error_card(&st, &Batch { id: b, start_ts: from, end_ts: to, status: "failed".into(), reason: None, attempts: 0 }, "HTTP 529: overloaded").unwrap();
+        let mut got: Vec<(String, i64, i64)> = live(&st).into_iter().map(|c| (c.title, c.start_ts - from, c.end_ts - from)).collect();
+        got.sort_by_key(|g| g.1);
+        assert_eq!(got, vec![("Night shift".to_string(), -1800, 0), (ERROR_TITLE.to_string(), 0, 3600), ("Night shift".to_string(), 3600, 4800)]);
+        assert_eq!(st.db.card(long).unwrap().unwrap().start_ts, from - 1800, "the part before keeps the card's id");
+        let next_day = crate::timeutil::logical_day(to);
+        assert_ne!(next_day, day);
+        let after = st.db.cards_for_day(&next_day).unwrap();
+        assert_eq!(after.len(), 1, "the part after 4 AM is on the next day: {after:?}");
+        assert_eq!((after[0].start.as_str(), after[0].summary.as_str()), (fmt_clock(to).as_str(), "Night shift summary"));
+
+        // Only a rest after the span, and rests shorter than a minute.
+        let t = from + 7200;
+        put(&st, b, act("Later", t, t + 1800), t, t + 1800);
+        put(&st, b, act("Short rests", t + 1800, t + 2400), t + 1800, t + 2400);
+        write_error_card(&st, &Batch { id: b, start_ts: t - 60, end_ts: t + 900, status: "failed".into(), reason: None, attempts: 0 }, "x").unwrap();
+        write_error_card(&st, &Batch { id: b, start_ts: t + 1830, end_ts: t + 2370, status: "failed".into(), reason: None, attempts: 0 }, "x").unwrap();
+        let got: Vec<(String, i64, i64)> = live(&st).into_iter().filter(|c| c.start_ts > to + 1200 && c.title != ERROR_TITLE).map(|c| (c.title, c.start_ts - t, c.end_ts - t)).collect();
+        assert_eq!(got, vec![("Later".to_string(), 900, 1800)]);
     }
 
     /// An Idle batch after a short edited card does not merge with the Idle card before it.
