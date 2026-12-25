@@ -778,6 +778,44 @@ mod tests {
         }
     }
 
+    /// A made-up shot as the recorder stores it: a private app has its name in `app_name` and
+    /// `hidden_app` and no image; any other app has an image.
+    pub(super) fn f8_shot(captured_at: i64, app: &str, private: bool) -> Shot {
+        Shot {
+            id: captured_at,
+            captured_at,
+            file_path: if private { String::new() } else { "C:/f8/none.jpg".into() },
+            idle_seconds: 0,
+            app_name: Some(app.into()),
+            window_title: None,
+            hidden_app: private.then(|| app.into()),
+            skip_reason: None,
+            is_deleted: false,
+        }
+    }
+
+    // Catches: the app name formatted into the note, and a fix that returns None and so drops the stretch.
+    #[test]
+    fn f8_name_hidden_note_has_no_app_name() {
+        let note = hidden_note(&f8_shot(0, "KeePassXC-f8", true));
+        assert!(!note.as_deref().unwrap_or_default().contains("KeePassXC-f8"), "the note names the private app: {note:?}");
+        assert!(note.is_some(), "a private shot must keep its note");
+    }
+
+    // Catches: a changed wording that the docs no longer match.
+    #[test]
+    fn f8_name_note_is_the_agreed_text() {
+        let note = hidden_note(&f8_shot(0, "KeePassXC-f8", true));
+        assert_eq!(note.as_deref(), Some("private app (hidden by privacy settings; not captured)"));
+    }
+
+    // Guard, passes before and after the fix. Catches: a fix that removes all notes, the away note included.
+    #[test]
+    fn f8_name_away_note_is_kept() {
+        let away = Shot { app_name: None, hidden_app: None, skip_reason: Some(crate::db::SKIP_IDLE.into()), ..f8_shot(0, "", true) };
+        assert_eq!(hidden_note(&away).as_deref(), Some("screen not captured: no keyboard or mouse input (user away)"));
+    }
+
     #[test]
     fn coverage_validation() {
         let existing = vec![card("2:00 PM", "2:30 PM")];

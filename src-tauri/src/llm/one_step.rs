@@ -731,6 +731,17 @@ mod tests {
         assert!(over_ceiling(95_000).to_string().contains("over the 90000 limit; not sent"));
     }
 
+    // Catches: a second formatting path in the CLI prompt that reads the app name itself.
+    #[test]
+    fn f8_name_one_step_lines_have_no_app_name() {
+        use crate::llm::tests::f8_shot;
+        let shots = [f8_shot(ts(9, 0), "KeePassXC-f8", true), f8_shot(ts(9, 1), "Editor-f8", false), f8_shot(ts(9, 2), "VaultApp-f8", true)];
+        let lines = not_captured_lines(&shots);
+        let text = lines.join("\n");
+        assert!(!text.contains("KeePassXC-f8") && !text.contains("VaultApp-f8"), "a line names a private app: {text}");
+        assert_eq!(lines.len(), 2, "one line for each private stretch: {text}");
+    }
+
     #[test]
     fn prompt_has_inputs_and_verbatim_blocks() {
         let frames = vec![(ts(9, 0), r"C:\t\frames-1\frame_01.jpg".to_string()), (ts(9, 1), r"C:\t\frames-1\frame_02.jpg".to_string())];
