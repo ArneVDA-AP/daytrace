@@ -708,6 +708,124 @@ mod tests {
         assert_eq!(st["structuredContent"]["app_running"], false);
     }
 
+    // delete_activity in two steps. The app is not running in this fixture, so a call that goes on
+    // to the delete comes back with APP_NOT_RUNNING.
+
+    const NOT_RUNNING: &str = crate::features::agent_bridge::bridge::APP_NOT_RUNNING;
+
+    /// The first call for `id`; returns its token.
+    fn delete_preview_token(s: &Server, id: i64) -> String {
+        let r = call(s, "delete_activity", json!({"record_id": id}));
+        let token = r["structuredContent"]["confirm_token"].as_str().unwrap_or("").to_string();
+        assert!(!token.is_empty(), "the first call gave no confirm_token: {r}");
+        token
+    }
+
+    fn assert_delete_refused(r: &Value) {
+        assert_eq!(r["isError"], true, "{r}");
+        let error = r["structuredContent"]["error"].as_str().unwrap_or("");
+        assert_ne!(error, NOT_RUNNING, "the call went on to the delete");
+        assert!(error.contains("Nothing was deleted") && error.contains("without"), "{r}");
+        assert!(r["structuredContent"].get("confirm_token").is_none(), "{r}");
+    }
+
+    /// Catches: one call goes straight to the delete.
+    #[test]
+    fn f8_delete_first_call_returns_a_preview_and_stops() {
+        let (f, s) = server();
+        allow_edits(&f, true);
+        let r = call(&s, "delete_activity", json!({"record_id": f.ids[0]}));
+        let v = &r["structuredContent"];
+        assert_ne!(v["error"], NOT_RUNNING, "the call went on to the delete");
+        assert!(r.get("isError").is_none(), "{r}");
+        assert_eq!(v["confirmation_required"], true);
+        assert_eq!(v["record_id"], f.ids[0]);
+        assert_eq!(v["title"], "Write the parser");
+        assert_eq!(v["category"], "Work");
+        assert_eq!(v["start"], q::iso(at(f.day_start, 1, 0)));
+        assert_eq!(v["end"], q::iso(at(f.day_start, 2, 0)));
+        assert_eq!(v["observations_removed"], 2);
+        assert!(v["confirm_token"].as_str().is_some_and(|t| !t.is_empty()), "{r}");
+        assert!(v["message"].as_str().unwrap_or("").starts_with("Nothing was deleted yet."), "{r}");
+    }
+
+    /// Catches: a confirmed delete that is never sent.
+    #[test]
+    fn f8_delete_with_the_token_goes_on_to_the_app() {
+        let (f, s) = server();
+        allow_edits(&f, true);
+        let token = delete_preview_token(&s, f.ids[0]);
+        let r = call(&s, "delete_activity", json!({"record_id": f.ids[0], "confirm_token": token}));
+        assert_eq!(r["structuredContent"]["error"], NOT_RUNNING);
+    }
+
+    /// Catches: any non-empty token is accepted.
+    #[test]
+    fn f8_delete_wrong_token_is_refused() {
+        let (f, s) = server();
+        allow_edits(&f, true);
+        assert_delete_refused(&call(&s, "delete_activity", json!({"record_id": f.ids[0], "confirm_token": "nope"})));
+    }
+
+    /// Catches: a token that is not bound to the card.
+    #[test]
+    fn f8_delete_token_of_another_card_is_refused() {
+        let (f, s) = server();
+        allow_edits(&f, true);
+        let token = delete_preview_token(&s, f.ids[0]);
+        assert_delete_refused(&call(&s, "delete_activity", json!({"record_id": f.ids[1], "confirm_token": token})));
+    }
+
+    /// Catches: a token bound to the id only, so a card that changed after the preview is deleted.
+    #[test]
+    fn f8_delete_stale_token_is_refused() {
+        let (f, s) = server();
+        allow_edits(&f, true);
+        let token = delete_preview_token(&s, f.ids[0]);
+        let changed = rusqlite::Connection::open(&f.source.db_path)
+            .unwrap()
+            .execute("UPDATE timeline_cards SET title = 'Write the lexer' WHERE id = ?1", [f.ids[0]])
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert_delete_refused(&call(&s, "delete_activity", json!({"record_id": f.ids[0], "confirm_token": token})));
+    }
+
+    /// Catches: a token for a card that does not exist.
+    #[test]
+    fn f8_delete_unknown_id_gives_no_token() {
+        let (f, s) = server();
+        allow_edits(&f, true);
+        let r = call(&s, "delete_activity", json!({"record_id": 999_999}));
+        assert_eq!(r["isError"], true);
+        assert_eq!(r["structuredContent"]["error"], "No activity with ID 999999.");
+        assert!(r["structuredContent"].get("confirm_token").is_none(), "{r}");
+    }
+
+    /// Catches: a client that cannot send the token, or that must send it on the first call.
+    #[test]
+    fn f8_delete_schema_has_confirm_token() {
+        let (f, s) = server();
+        allow_edits(&f, true);
+        let resp = s.handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).unwrap();
+        let tools = resp["result"]["tools"].as_array().unwrap();
+        let schema = &tools.iter().find(|t| t["name"] == "delete_activity").unwrap()["inputSchema"];
+        assert_eq!(schema["properties"]["confirm_token"]["type"], "string");
+        assert_eq!(schema["required"], json!(["record_id"]));
+    }
+
+    /// A guard that passes before and after the two-step delete. Catches: a preview or a token
+    /// check that runs before the "Allow edits" check.
+    #[test]
+    fn f8_delete_edits_off_is_refused_first() {
+        let (f, s) = server();
+        allow_edits(&f, false);
+        for args in [json!({"record_id": f.ids[0]}), json!({"record_id": f.ids[0], "confirm_token": "nope"})] {
+            let r = call(&s, "delete_activity", args);
+            assert_eq!(r["isError"], true);
+            assert_eq!(r["structuredContent"]["error"], crate::features::agent_bridge::writes::EDITS_OFF);
+        }
+    }
+
     #[test]
     fn chat_mode_has_read_tools_only_loaded_up_front() {
         let (f, mut s) = server();
