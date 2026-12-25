@@ -754,7 +754,7 @@ mod tests {
             previous: &prev,
             categories: &cats,
             language: "Dutch",
-            not_captured: &["- From 9:01 AM to 9:01 AM: Bitwarden window (hidden by privacy settings; not captured)".to_string()],
+            not_captured: &["- From 9:01 AM to 9:01 AM: private app (hidden by privacy settings; not captured)".to_string()],
         };
         let text = build_prompt(&input);
         assert!(text.starts_with("You are turning screenshots of a user's screen into timeline cards."));
