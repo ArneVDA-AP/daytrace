@@ -4,12 +4,12 @@
 
 Daytrace runs on 64-bit Windows 10 and 11.
 
-1. There is no published release yet. Build the installer as described in [Development](development.md#building); the installer then sits in `src-tauri/target/release/bundle/nsis`. `daytrace-mcp.exe` is part of it.
-2. Run it. The installer is not code-signed yet, so Windows SmartScreen can show "Windows protected your PC": select **More info**, then **Run anyway**. Daytrace installs for your Windows account only, without administrator rights, in `%LOCALAPPDATA%\Daytrace`, and puts that folder on your PATH so `daytrace-mcp` works in a terminal.
+1. Download `Daytrace_1.0.0_x64-setup.exe` from the [latest release](https://github.com/ArneVDA-AP/daytrace/releases/latest). You can also build the installer as described in [Development](development.md#building); it then sits in `src-tauri/target/release/bundle/nsis`. `daytrace-mcp.exe` is part of the installer.
+2. Run it. The installer is not code-signed, so Windows SmartScreen can show "Windows protected your PC": select **More info**, then **Run anyway**. Daytrace installs for your Windows account only, without administrator rights, in `%LOCALAPPDATA%\Daytrace`, and puts that folder on your PATH so `daytrace-mcp` works in a terminal.
 3. Daytrace opens with a short setup: what it records and where that goes, the model provider (an API key, Ollama or LM Studio, or a signed-in Claude Code or Codex CLI), the apps it must never capture, and whether it starts with Windows.
 4. **Start recording** ends the setup. The first timeline card appears about 15 minutes later. Closing the window keeps Daytrace recording in the notification area; pause, resume or quit it from the tray icon.
 
-After the first release, Daytrace looks for new versions by itself (see [Updates](#updates)). To remove Daytrace: Windows **Settings** → **Apps** → **Installed apps** → Daytrace → **Uninstall**. With "Delete the application data" checked, the uninstaller also removes the screenshots, the timeline and the settings in `%APPDATA%\dev.daytrace.app`; otherwise they stay.
+Daytrace looks for new versions by itself (see [Updates](#updates)). To remove Daytrace: Windows **Settings** → **Apps** → **Installed apps** → Daytrace → **Uninstall**. With "Delete the application data" checked, the uninstaller also removes the screenshots, the timeline and the settings in `%APPDATA%\dev.daytrace.app`; otherwise they stay.
 
 ## Overview
 
@@ -26,7 +26,7 @@ After the first release, Daytrace looks for new versions by itself (see [Updates
 - **Agents.** Starts [AgentPlayback](https://github.com/JerryZLiu/AgentPlayback) (Dayflow's Agents tab, run with `npx`, a pinned version) and shows its dashboard of your Claude Code and Codex sessions in the window. Needs Node.js 20 or newer.
 - **AI tools.** `daytrace-mcp` gives Claude Code and other MCP clients your timeline, also as a command line, and a Claude Code plugin adds skills (see [AI tools](ai-tools.md)).
 - **Pause from outside.** Pause and resume from the tray, a script, Task Scheduler or a `daytrace://pause` link (see [Pause from a script](#pause-from-a-script)).
-- **Updates.** A daily check on GitHub; updates install by themselves while the PC is idle or locked (see [Updates](#updates)).
+- **Updates.** A daily check on GitHub; signed updates install by themselves while the PC is idle or locked (see [Updates](#updates)).
 - **Storage.** Retention (7 days by default) and an optional size limit for screenshots, a daily backup of the database (the last 7 are kept) with recovery when it is damaged, and export of any range of days as Markdown.
 
 ## Pause from a script
@@ -43,6 +43,6 @@ A running Daytrace takes the switch over from the second launch; otherwise Daytr
 
 ## Updates
 
-Daytrace checks GitHub for a new release once a day. With "Install updates automatically" on (Settings → Updates and about, the default), it downloads the installer, checks its signature and installs it once the PC has been idle for 10 minutes or is locked, then starts again in the tray. "What's new" shows the release notes once after the update.
+Daytrace checks GitHub for a new release once a day. With "Install updates automatically" on (Settings → Updates and about, the default), it downloads the installer, checks its signature and installs it once the PC has been idle for 10 minutes or is locked, then starts again in the tray. When a release has no signed update, as with 1.0.0, or the setting is off, Daytrace shows a notification that opens the release page, and you download and run the installer yourself. "What's new" shows the release notes once after the update.
 
 [← Back to the README](../README.md)
