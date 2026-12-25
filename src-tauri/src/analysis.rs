@@ -1132,6 +1132,33 @@ mod rewrite_tests {
         assert_eq!(got, vec![("Later".to_string(), 900, 1800)]);
     }
 
+    /// The fault: the user has a card of an hour (four batches) analyzed again while the provider
+    /// can't be reached. Only the card's last batch runs, and its "failed" card replaced the whole
+    /// hour. The 45 minutes before that batch have to stay.
+    #[tokio::test]
+    async fn failed_reanalysis_of_a_card_keeps_its_earlier_time() {
+        let (d, st) = state();
+        let t0 = base();
+        let batches: Vec<i64> = (0..4).map(|i| batch(&st, d.path(), t0 + i * 910, 0)).collect();
+        for b in &batches {
+            st.db.set_batch_status(*b, "completed", None).unwrap();
+        }
+        let end = t0 + 3 * 910 + 900;
+        let hour = put(&st, batches[3], act("One hour", t0, end), t0, end);
+        {
+            let mut s = st.settings.write().unwrap();
+            s.provider = ProviderKind::Ollama;
+            s.base_url = "http://127.0.0.1:99999".into(); // no such port: every request fails
+        }
+        assert_eq!(reprocess::reprocess_card(&st, hour).unwrap(), batches[3]);
+        let bt = st.db.batch(batches[3]).unwrap().unwrap();
+        assert!(!process_batch(&st, &bt).await.unwrap(), "the provider can't be reached");
+        let cards = live(&st);
+        assert!(cards.iter().any(|c| c.title == ERROR_TITLE), "the failed batch has its card: {cards:?}");
+        let left: i64 = cards.iter().filter(|c| c.title == "One hour").map(|c| c.end_ts - c.start_ts).sum();
+        assert_eq!(left, 3 * 910, "seconds left of the card before the failed batch: {cards:?}");
+    }
+
     /// An Idle batch after a short edited card does not merge with the Idle card before it.
     #[test]
     fn idle_does_not_stretch_over_an_edited_card() {

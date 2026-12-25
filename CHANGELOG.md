@@ -14,6 +14,7 @@ in "What's new" after an update (from GitHub, or from this file when GitHub can'
 - `docs/privacy.md` says how much disk the 7 daily backups use (about seven times the size of the database) and how the log is limited.
 
 ### Fixed
+- Analyzing a long card again while the provider can't be reached no longer replaces the whole card with a 15-minute "Processing failed" card. Only the last 15 minutes, the part that was analyzed again, show the failure; the time before it stays.
 - Leaving the PC, or an analysis that fails, no longer removes the timeline card before it. A card often reaches a few seconds into the next 15 minutes; when those became "Idle" or "Processing failed", the whole card before them, up to an hour or more, disappeared from the timeline. Now only the shared seconds go to the new card.
 - Chat with a Claude 5.5 model: a long question no longer fails with HTTP 400 after Daytrace removed older tool results or messages to keep the request small. It now also removes the model's signed thinking blocks, which are only valid for the unchanged conversation.
 - Claude Opus 5.5 and Sonnet 5.5 with "Model reasoning" set to Off: each request now has settings the model accepts. Before, Daytrace first sent a request that the model rejected; in the chat that happened in every round. Claude Haiku 4.5 and Sonnet 4.5 no longer get the effort setting they do not know.
