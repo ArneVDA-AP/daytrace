@@ -10,9 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Every table and index that version 0.3.0 (commit 04b2baa) created, in the order `Db::open`
-/// ran them: the core tables of db.rs, then those of the feature modules. The build after it, commit
-/// 238880f (never released), created exactly the same schema, as does fe9a5fb on main, so one
-/// constant and one test cover both.
+/// ran them: the core tables of db.rs, then those of the feature modules. The build after it
+/// (fe9a5fb) created exactly the same schema, so one constant and one test cover both.
 /// Never update this text: it stands for databases that already exist.
 const SCHEMA_0_3_0: &str = r#"
 PRAGMA journal_mode = WAL;
@@ -335,7 +334,7 @@ fn create_old_database(path: &Path) {
 
 /// Catches a schema change that fails on, or drops data from, an installed database: a column added
 /// to a CREATE TABLE without an upgrade step for tables that exist already, a renamed or dropped
-/// column, a rebuilt table that loses rows. Covers 0.3.0 and the build after it (238880f): see
+/// column, a rebuilt table that loses rows. Covers 0.3.0 and the build after it (fe9a5fb): see
 /// `SCHEMA_0_3_0`.
 #[test]
 fn database_of_the_installed_build_opens_and_keeps_its_rows() {
@@ -389,7 +388,7 @@ fn keeps(old: &serde_json::Value, new: &serde_json::Value) -> bool {
 
 /// Catches a renamed or newly required settings field, or a renamed choice: `Settings::load` falls
 /// back to the defaults when the file does not parse, so either one silently resets a user's
-/// settings. The file has every field that commit 238880f wrote (the same as fe9a5fb on main), none
+/// settings. The file has every field that commit fe9a5fb wrote, none
 /// of them at its default.
 #[test]
 fn settings_of_an_older_build_load_with_their_values() {

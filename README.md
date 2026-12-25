@@ -30,7 +30,7 @@ Daytrace takes a screenshot every few seconds, lets a vision model describe what
 
 ## Install
 
-Download `Daytrace_1.0.0_x64-setup.exe` from the [latest release](https://github.com/ArneVDA-AP/daytrace/releases/latest). You can also build the installer from source with `npm ci` and `npm run tauri build` (Rust stable, Node 22 and the WebView2 runtime; see [docs/development.md](docs/development.md)); it then sits in `src-tauri/target/release/bundle/nsis`.
+Download the installer (`Daytrace_<version>_x64-setup.exe`) from the [latest release](https://github.com/ArneVDA-AP/daytrace/releases/latest). You can also build the installer from source with `npm ci` and `npm run tauri build` (Rust stable, Node 22 and the WebView2 runtime; see [docs/development.md](docs/development.md)); it then sits in `src-tauri/target/release/bundle/nsis`.
 
 1. Run the installer. It is not code-signed: on "Windows protected your PC", choose **More info** → **Run anyway**.
 2. The setup asks for a model provider and the apps Daytrace must never capture.
