@@ -7,7 +7,8 @@ in "What's new" after an update (from GitHub, or from this file when GitHub can'
 ## Unreleased
 
 ### Fixed
-- "Add to Claude Desktop" (Settings → AI tools) writes the settings file that the installed Claude Desktop reads. The Microsoft Store build of Claude Desktop now keeps its data in `%LOCALAPPDATA%\Claude-Data`; Daytrace 1.0.0 still wrote the file in the folder that build had left, and reported success while Claude Desktop never loaded the entry. Daytrace now skips a folder Claude Desktop has moved away from, names the file it wrote, and shows that file under the Claude Desktop row. When it finds no Claude Desktop folder it says where it looked. The page also says when the Daytrace plugin is installed in Claude Code, where the plugin or the Claude Code button is enough, not both.
+- "Add to Claude Desktop" (Settings → AI tools) writes the settings file that the installed Claude Desktop reads. The Microsoft Store build of Claude Desktop now keeps its data in `%LOCALAPPDATA%\Claude-Data`; Daytrace 1.0.0 still wrote the file in the folder that build had left, and reported success while Claude Desktop never loaded the entry. Daytrace now skips a folder Claude Desktop has moved away from, names every file it wrote, and shows the first one under the Claude Desktop row. The row offers Add again while one of these files has no Daytrace entry. When it finds no Claude Desktop folder it says where it looked. The page also says when the Daytrace plugin is installed in Claude Code, where the plugin or the Claude Code button is enough, not both.
+- "Add to Claude Desktop" no longer replaces a Claude Desktop settings file that it can't read, for example one saved as UTF-16 by Windows PowerShell. Daytrace 1.0.0 took such a file for a missing one and overwrote it without a backup.
 
 ## 1.0.0
 
