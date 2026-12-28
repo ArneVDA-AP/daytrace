@@ -503,16 +503,39 @@ mod tests {
     #[cfg(windows)]
     fn pipe_dacl(pipe: &std::fs::File) -> String {
         use std::os::windows::io::AsRawHandle;
-        use windows::core::PWSTR;
-        use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
-        use windows::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT};
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
         use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
         let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the handle is an open pipe; the call allocates the descriptor.
+        unsafe { GetSecurityInfo(HANDLE(pipe.as_raw_handle() as *mut core::ffi::c_void), SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, None, None, None, None, Some(&mut sd)).ok().unwrap() };
+        dacl_text(sd)
+    }
+
+    /// `sddl` the way Windows writes it back: a well-known account becomes its two-letter name,
+    /// for example `LA` for the built-in Administrator, the account of GitHub's Windows runner.
+    #[cfg(windows)]
+    fn as_windows_writes_it(sddl: &str) -> String {
+        use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+        use windows::Win32::Security::PSECURITY_DESCRIPTOR;
+        let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `wide` ends with a zero; the call allocates the descriptor.
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(windows::core::PCWSTR(wide.as_ptr()), SDDL_REVISION_1, &mut sd, None).unwrap() };
+        dacl_text(sd)
+    }
+
+    /// The access list of `sd` as SDDL. Frees `sd`.
+    #[cfg(windows)]
+    fn dacl_text(sd: windows::Win32::Security::PSECURITY_DESCRIPTOR) -> String {
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1};
+        use windows::Win32::Security::DACL_SECURITY_INFORMATION;
         let mut text = PWSTR::null();
-        // SAFETY: the handle is an open pipe; the descriptor and the string are allocated by the
-        // two calls and freed with LocalFree.
+        // SAFETY: Windows allocated the descriptor and allocates the string; both are freed with
+        // LocalFree.
         unsafe {
-            GetSecurityInfo(HANDLE(pipe.as_raw_handle() as *mut core::ffi::c_void), SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, None, None, None, None, Some(&mut sd)).ok().unwrap();
             ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut text, None).unwrap();
             let out = text.to_string().unwrap();
             let _ = LocalFree(Some(HLOCAL(text.0 as *mut core::ffi::c_void)));
@@ -580,7 +603,8 @@ mod tests {
         let name = imp::pipe_name(&path).unwrap();
         let sid = name.strip_prefix(r"\\.\pipe\daytrace-agent-").and_then(|rest| rest.rsplit_once('-')).unwrap().0;
         let pipe = open_pipe(&name);
-        assert_eq!(pipe_dacl(&pipe), format!("D:P(A;;FA;;;{sid})"));
+        assert_eq!(as_windows_writes_it("D:P(A;;FA;;;S-1-5-18)"), "D:P(A;;FA;;;SY)");
+        assert_eq!(pipe_dacl(&pipe), as_windows_writes_it(&format!("D:P(A;;FA;;;{sid})")));
         drop(pipe);
         // A slow reader: write the request, wait, then read the answer.
         use std::io::Write;
