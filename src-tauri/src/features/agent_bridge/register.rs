@@ -169,15 +169,18 @@ fn desktop_candidates(env: &dyn Fn(&str) -> Option<String>) -> DesktopCandidates
 
 /// Config files to write, the one the current Store build reads first: the file in every profile
 /// folder (made when it is missing; the folder is never made) and every other copy that exists.
-/// When there is none of these: the Store build's package copy, else the classic file when its
-/// folder exists. A folder Claude Desktop has left is never in the list. Empty when no folder of
-/// Claude Desktop was found.
+/// Next to one of these, the classic file is in the list as soon as its folder exists: a profile
+/// folder can be left from a Store build that is no longer installed. When there is none of
+/// these: the Store build's package copy, else the classic file when its folder exists. A folder
+/// Claude Desktop has left is never in the list. Empty when no folder of Claude Desktop was found.
 pub fn desktop_targets(env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
     let c = desktop_candidates(env);
-    let existing = c.data_root.iter().chain(&c.store).chain(&c.classic).chain(&c.third_party).filter(|p| p.is_file());
-    let targets: Vec<PathBuf> = c.profiles.iter().chain(existing).cloned().collect();
-    if !targets.is_empty() {
-        return targets;
+    let is_file = |p: &&PathBuf| p.is_file();
+    let before = c.profiles.iter().chain(c.data_root.iter().chain(&c.store).filter(is_file));
+    let classic = c.classic.iter().filter(|p| p.parent().is_some_and(Path::is_dir));
+    let after = c.third_party.iter().filter(is_file);
+    if before.clone().next().is_some() || c.classic.iter().any(|p| p.is_file()) || after.clone().next().is_some() {
+        return before.chain(classic).chain(after).cloned().collect();
     }
     if let Some(first) = c.store.into_iter().next() {
         return vec![first];
@@ -271,6 +274,15 @@ pub fn claude_backend(settings: &crate::config::Settings) -> CliBackend {
     CliBackend::new(CliTool::Claude, &path, "")
 }
 
+/// The command of the daytrace entry for the status, or None as soon as one of `targets` has no
+/// entry: Claude Desktop may read that file, so the page must offer the Add button. When the
+/// entries differ, the one that isn't `exe` is given, so that the page offers the update.
+fn desktop_recorded(targets: &[PathBuf], exe: &Path) -> Option<String> {
+    let commands = targets.iter().map(|p| std::fs::read_to_string(p).ok().and_then(|t| recorded_command(&t))).collect::<Option<Vec<String>>>()?;
+    let exe = exe.to_string_lossy();
+    commands.iter().find(|c| !c.eq_ignore_ascii_case(&exe)).or(commands.first()).cloned()
+}
+
 pub fn status(settings: &crate::config::Settings) -> AgentAccess {
     let exe = mcp_exe();
     let dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -278,7 +290,7 @@ pub fn status(settings: &crate::config::Settings) -> AgentAccess {
     let code_config = claude_code_config(&real_env);
     let code_recorded = code_config.as_ref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| recorded_command(&t));
     let desktop = desktop_targets(&real_env);
-    let desktop_recorded = desktop.iter().find_map(|p| std::fs::read_to_string(p).ok().and_then(|t| recorded_command(&t)));
+    let desktop_recorded = desktop_recorded(&desktop, &exe);
     AgentAccess {
         mcp_path: exe.to_string_lossy().to_string(),
         mcp_installed: exe.is_file(),
@@ -388,7 +400,19 @@ pub(super) fn write_atomic(file: &Path, text: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Adds the daytrace entry to each Claude Desktop config in `targets`.
+/// The text of a config file, or None when there is no file. A file that is there and can't be
+/// read is an error: taken for a missing one, it would be replaced without a backup.
+fn read_config(file: &Path) -> anyhow::Result<Option<String>> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => anyhow::bail!("{} isn't UTF-8 text, so Daytrace left it alone. Save it as UTF-8, then try again.", file.display()),
+        Err(e) => anyhow::bail!("Daytrace can't read {} ({e}), so it left it alone.", file.display()),
+    }
+}
+
+/// Adds the daytrace entry to each Claude Desktop config in `targets`. All files are read and
+/// checked before the first one is written.
 pub fn add_to_claude_desktop(targets: &[PathBuf], exe: &Path) -> anyhow::Result<String> {
     if !exe.is_file() {
         anyhow::bail!("daytrace-mcp isn't next to Daytrace ({}). Install Daytrace again to get it.", exe.display());
@@ -396,12 +420,16 @@ pub fn add_to_claude_desktop(targets: &[PathBuf], exe: &Path) -> anyhow::Result<
     if targets.is_empty() {
         anyhow::bail!(NO_DESKTOP_FOLDER);
     }
-    let mut backups = Vec::new();
+    let mut next = Vec::new();
     for file in targets {
-        let existing = std::fs::read_to_string(file).ok();
+        let existing = read_config(file)?;
         let text = with_entry(existing.as_deref(), &exe.to_string_lossy())
             .map_err(|why| anyhow::anyhow!("{} {why}, so Daytrace left it alone. Fix or remove it in Claude Desktop (Settings > Developer > Edit Config), then try again.", file.display()))?;
-        if existing.is_some() {
+        next.push((file, existing.is_some(), text));
+    }
+    let mut backups = Vec::new();
+    for (file, exists, text) in next {
+        if exists {
             backups.push(backup(file)?);
         }
         write_atomic(file, &text)?;
@@ -417,17 +445,18 @@ pub fn add_to_claude_desktop(targets: &[PathBuf], exe: &Path) -> anyhow::Result<
 
 /// Removes the daytrace entry from each Claude Desktop config in `targets` that has one.
 pub fn remove_from_claude_desktop(targets: &[PathBuf]) -> anyhow::Result<String> {
-    let mut changed = 0;
+    let mut next = Vec::new();
     for file in targets {
-        let Ok(existing) = std::fs::read_to_string(file) else { continue };
-        let next = without_entry(&existing).map_err(|why| anyhow::anyhow!("{} {why}, so Daytrace left it alone.", file.display()))?;
-        if let Some(text) = next {
-            backup(file)?;
-            write_atomic(file, &text)?;
-            changed += 1;
+        let Some(existing) = read_config(file)? else { continue };
+        if let Some(text) = without_entry(&existing).map_err(|why| anyhow::anyhow!("{} {why}, so Daytrace left it alone.", file.display()))? {
+            next.push((file, text));
         }
     }
-    Ok(if changed == 0 { "Claude Desktop had no daytrace server.".into() } else { "Removed from Claude Desktop. Restart Claude Desktop to apply it.".into() })
+    for (file, text) in &next {
+        backup(file)?;
+        write_atomic(file, text)?;
+    }
+    Ok(if next.is_empty() { "Claude Desktop had no daytrace server.".into() } else { "Removed from Claude Desktop. Restart Claude Desktop to apply it.".into() })
 }
 
 #[cfg(test)]
@@ -709,6 +738,51 @@ mod tests {
         let targets = pc.targets();
         assert_eq!(targets[..2], [cfg(&pc.profile(OTHER_FAMILY)), cfg(&pc.profile(FAMILY))]);
         assert!(!targets.contains(&cfg(&pc.store(OTHER_FAMILY))), "{targets:?}");
+    }
+
+    #[test]
+    fn a_classic_folder_next_to_a_profile_folder_gets_the_entry() {
+        // The profile folder can be left from a Store build, and the classic app reads its own
+        // folder, which has no config yet.
+        let pc = Pc::new();
+        put(&pc.profile(FAMILY), LIVE);
+        std::fs::create_dir_all(pc.classic()).unwrap();
+        pc.add().unwrap();
+        let exe = pc.exe().to_string_lossy().to_string();
+        assert_eq!(entry(&pc.classic()), Some(exe.clone()), "classic folder without a config");
+        assert_eq!(entry(&pc.profile(FAMILY)), Some(exe));
+    }
+
+    #[test]
+    fn status_is_connected_only_when_every_config_has_the_entry() {
+        // An older Daytrace wrote the classic file; the Store build reads the profile folder.
+        let pc = Pc::new();
+        put(&pc.profile(FAMILY), LIVE);
+        put(&pc.classic(), OLD);
+        assert_eq!(desktop_recorded(&pc.targets(), &pc.exe()), None, "the profile file has no entry");
+        // One entry starts another daytrace-mcp: that one is given, whatever its place.
+        put(&pc.profile(FAMILY), &with_entry(Some(LIVE), &pc.exe().to_string_lossy()).unwrap());
+        assert_eq!(desktop_recorded(&pc.targets(), &pc.exe()).as_deref(), Some(r"C:\old\daytrace-mcp.exe"));
+        pc.add().unwrap();
+        assert_eq!(desktop_recorded(&pc.targets(), &pc.exe()), Some(pc.exe().to_string_lossy().to_string()));
+        assert_eq!(desktop_recorded(&[], &pc.exe()), None);
+    }
+
+    #[test]
+    fn a_config_that_cannot_be_read_stops_the_write_to_every_file() {
+        // UTF-16, as Windows PowerShell's Out-File saves it. It is the second target.
+        let utf16: Vec<u8> = [0xff, 0xfe].into_iter().chain(LIVE.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        for broken in [utf16, b"{ broken".to_vec()] {
+            let pc = Pc::new();
+            put(&pc.profile(FAMILY), OLD);
+            put(&pc.classic(), "");
+            std::fs::write(cfg(&pc.classic()), &broken).unwrap();
+            let e = pc.add().unwrap_err().to_string();
+            assert!(e.contains("left it alone") && e.contains(&cfg(&pc.classic()).display().to_string()), "{e}");
+            assert!(remove_from_claude_desktop(&pc.targets()).unwrap_err().to_string().contains("left it alone"));
+            assert_eq!(std::fs::read(cfg(&pc.classic())).unwrap(), broken, "the unreadable file must not change");
+            assert_eq!(std::fs::read_to_string(cfg(&pc.profile(FAMILY))).unwrap(), OLD, "no file is written when one can't be");
+        }
     }
 
     #[test]
