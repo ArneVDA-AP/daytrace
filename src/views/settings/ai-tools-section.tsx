@@ -72,12 +72,14 @@ export function AiToolsSection() {
               <CopyBlock label="Command for Claude Code" text={setup.claudeCodeCommand} />
             </Row>
             <Row
+              // No fixed path here: the Microsoft Store build and the classic installer keep the
+              // file in different folders.
               label={
                 <>
-                  Claude Desktop: add this to <span className="font-mono text-meta font-normal [overflow-wrap:anywhere]">{setup.desktopConfigPath}</span>
+                  Claude Desktop: add this to <span className="font-mono text-meta font-normal [overflow-wrap:anywhere]">claude_desktop_config.json</span>
                 </>
               }
-              description="If the file already has “mcpServers”, add only the “daytrace” entry to it. Then restart Claude Desktop."
+              description="“Edit config” in Claude Desktop’s settings opens the folder of this file; the Claude Desktop row above shows its path. If the file already has “mcpServers”, add only the “daytrace” entry to it. Then restart Claude Desktop."
               stack
             >
               <CopyBlock label="Configuration for Claude Desktop" text={setup.desktopConfig} multiline />

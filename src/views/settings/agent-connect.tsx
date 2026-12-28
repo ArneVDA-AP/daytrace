@@ -105,7 +105,20 @@ export function AgentConnect() {
       <div ref={rows} className="contents">
         <Group
           title="Connect with one click"
-          description="Adds daytrace-mcp to each tool’s own settings. Only the entry named “daytrace” is ever changed. To set it up yourself, copy the setup further down."
+          description={
+            <>
+              Adds daytrace-mcp to each tool’s own settings. Only the entry named “daytrace” is ever changed. To set it up yourself, copy the setup further
+              down.
+              {/* The plugin starts daytrace-mcp by itself: with the Claude Code entry next to it,
+                  Claude Code gets the same tools twice. Said here, never enforced. */}
+              {access.pluginInstalled && (
+                <span className="mt-1 block text-foreground">
+                  The Daytrace plugin is installed in Claude Code and already gives it these tools. There, the plugin or the Claude Code button is enough,
+                  not both. Chats in Claude Desktop still need the Claude Desktop entry.
+                </span>
+              )}
+            </>
+          }
         >
           <Row
             id="agent-row-code"
@@ -154,8 +167,18 @@ export function AgentConnect() {
             label="Claude Desktop"
             description={
               <>
-                <ClientLine client={desktop} connected="Connected" missing="Claude Desktop isn’t installed for this Windows user" mcpPath={access.mcpPath} />
+                <ClientLine client={desktop} connected="Connected" missing="No Claude Desktop config folder found for this Windows user" mcpPath={access.mcpPath} />
+                {!desktop.installed && desktop.problem && <p>{desktop.problem}</p>}
                 <p>Adds a “daytrace” entry to Claude Desktop’s settings file and keeps a copy of the old file next to it. Restart Claude Desktop afterwards.</p>
+                {/* The file the installed Claude Desktop reads: its place differs per build. */}
+                {desktop.location && (
+                  <p>
+                    Settings file:{" "}
+                    <span className="font-mono text-caption [overflow-wrap:anywhere]" translate="no">
+                      {desktop.location}
+                    </span>
+                  </p>
+                )}
               </>
             }
           >

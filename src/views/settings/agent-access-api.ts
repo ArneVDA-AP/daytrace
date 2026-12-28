@@ -2,9 +2,9 @@ import { invoke } from "@tauri-apps/api/core";
 
 /** One AI tool daytrace-mcp can be set up in (features/agent_bridge/register.rs ClientStatus). */
 export interface ClientStatus {
-  /** Claude Code: its CLI was found. Claude Desktop: it is installed for this user. */
+  /** Claude Code: its CLI was found. Claude Desktop: a folder of it was found for this user. */
   installed: boolean;
-  /** Where the CLI or the config file is. */
+  /** Where the CLI is, or the config file the installed Claude Desktop reads. */
   location: string | null;
   /** The command of the daytrace entry, when one is set up. */
   recordedCommand: string | null;
@@ -25,6 +25,8 @@ export interface AgentAccess {
   claudeDesktop: ClientStatus;
   pluginMarketplaceCommand: string;
   pluginInstallCommand: string;
+  /** The Daytrace plugin is installed in Claude Code, which then starts daytrace-mcp by itself. */
+  pluginInstalled: boolean;
 }
 
 /** Each action resolves to a plain-words result and rejects with the error text. */

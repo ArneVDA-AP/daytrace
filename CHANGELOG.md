@@ -4,6 +4,11 @@ Each release has a `## <version>` section. When a version is tagged, rename "Unr
 number: the release workflow uses that section as the GitHub release notes, and Daytrace shows it
 in "What's new" after an update (from GitHub, or from this file when GitHub can't be reached).
 
+## Unreleased
+
+### Fixed
+- "Add to Claude Desktop" (Settings → AI tools) writes the settings file that the installed Claude Desktop reads. The Microsoft Store build of Claude Desktop now keeps its data in `%LOCALAPPDATA%\Claude-Data`; Daytrace 1.0.0 still wrote the file in the folder that build had left, and reported success while Claude Desktop never loaded the entry. Daytrace now skips a folder Claude Desktop has moved away from, names the file it wrote, and shows that file under the Claude Desktop row. When it finds no Claude Desktop folder it says where it looked. The page also says when the Daytrace plugin is installed in Claude Code, where the plugin or the Claude Code button is enough, not both.
+
 ## 1.0.0
 
 Daytrace is an automatic timeline of your workday, for Windows. It takes a screenshot every few seconds, lets a vision model describe what you did every 15 minutes, and builds a timeline you can review, search and ask questions about. This is the first published release; the entries below are the changes since 0.3.0, which was not published as a release.

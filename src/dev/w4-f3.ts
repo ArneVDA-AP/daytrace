@@ -15,6 +15,8 @@ type Args = Record<string, unknown>;
 
 const DIR = "C:\\Users\\Preview\\AppData\\Local\\Daytrace";
 const MCP = `${DIR}\\daytrace-mcp.exe`;
+// The folder the Microsoft Store build of Claude Desktop reads (features/agent_bridge/register.rs).
+const DESKTOP_CONFIG = "C:\\Users\\Preview\\AppData\\Local\\Claude-Data\\claude_pzs8sxrjxfjjc\\claude_desktop_config.json";
 
 export function applyAgentAccessMock(handlers: Record<string, (a: Args) => unknown>, ctx: { q: URLSearchParams; settings: Settings }) {
   const v = ctx.q.get("agent") ?? "";
@@ -46,12 +48,15 @@ export function applyAgentAccessMock(handlers: Record<string, (a: Args) => unkno
       },
       claudeDesktop: {
         installed: desktopInstalled,
-        location: desktopInstalled ? "C:\\Users\\Preview\\AppData\\Roaming\\Claude\\claude_desktop_config.json" : null,
+        location: desktopInstalled ? DESKTOP_CONFIG : null,
         recordedCommand: state.desktop,
-        problem: desktopInstalled ? null : "Claude Desktop isn't installed for this Windows user.",
+        problem: desktopInstalled
+          ? null
+          : "Daytrace found no Claude Desktop config folder for this Windows user. It looked in %LOCALAPPDATA%\\Claude-Data, %LOCALAPPDATA%\\Packages\\Claude_...\\LocalCache\\Roaming\\Claude, %APPDATA%\\Claude and %LOCALAPPDATA%\\Claude-3p. Install Claude Desktop, open it once, then try again.",
       },
       pluginMarketplaceCommand: "/plugin marketplace add ArneVDA-AP/daytrace",
       pluginInstallCommand: "/plugin install daytrace@daytrace",
+      pluginInstalled: v === "connected",
     };
   };
 
@@ -80,9 +85,9 @@ export function applyAgentAccessMock(handlers: Record<string, (a: Args) => unkno
     },
     agent_add_to_claude_desktop: () => {
       if (fail)
-        throw "C:\\Users\\Preview\\AppData\\Roaming\\Claude\\claude_desktop_config.json isn't valid JSON, so Daytrace left it alone. Fix or remove it in Claude Desktop (Settings > Developer > Edit Config), then try again.";
+        throw `${DESKTOP_CONFIG} isn't valid JSON, so Daytrace left it alone. Fix or remove it in Claude Desktop (Settings > Developer > Edit Config), then try again.`;
       state.desktop = MCP;
-      return "Added to Claude Desktop. Quit Claude Desktop from its tray icon and open it again to load it. The previous file was copied to C:\\Users\\Preview\\AppData\\Roaming\\Claude\\claude_desktop_config.json.daytrace-backup-20261016-174200.";
+      return `Added to Claude Desktop. Daytrace wrote ${DESKTOP_CONFIG}. Quit Claude Desktop from its tray icon and open it again to load it. The previous file was copied to ${DESKTOP_CONFIG}.daytrace-backup-20261016-174200.`;
     },
     agent_remove_from_claude_desktop: () => {
       state.desktop = null;
