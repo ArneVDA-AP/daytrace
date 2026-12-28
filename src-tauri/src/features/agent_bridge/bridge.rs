@@ -485,17 +485,121 @@ mod tests {
         rt.shutdown_background();
     }
 
-    /// The named pipe the installed app uses: answers, errors, and a client that reads its answer
-    /// late (the 0.3.0 fix: the server waits for the client before it disconnects).
+    /// The server's runtime, stopped without waiting when the test ends or fails. Dropping a
+    /// runtime waits for its blocking threads, and one of those can sit on a pipe whose client
+    /// never reads, which would hold a failed test forever.
+    #[cfg(windows)]
+    struct Background(Option<tokio::runtime::Runtime>);
+    #[cfg(windows)]
+    impl Drop for Background {
+        fn drop(&mut self) {
+            if let Some(rt) = self.0.take() {
+                rt.shutdown_background();
+            }
+        }
+    }
+
+    /// The pipe's access list as SDDL, read through a client handle.
+    #[cfg(windows)]
+    fn pipe_dacl(pipe: &std::fs::File) -> String {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+        use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: the handle is an open pipe; the call allocates the descriptor.
+        unsafe { GetSecurityInfo(HANDLE(pipe.as_raw_handle() as *mut core::ffi::c_void), SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, None, None, None, None, Some(&mut sd)).ok().unwrap() };
+        dacl_text(sd)
+    }
+
+    /// `sddl` the way Windows writes it back: a well-known account becomes its two-letter name,
+    /// for example `LA` for the built-in Administrator, the account of GitHub's Windows runner.
+    #[cfg(windows)]
+    fn as_windows_writes_it(sddl: &str) -> String {
+        use windows::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+        use windows::Win32::Security::PSECURITY_DESCRIPTOR;
+        let wide: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+        let mut sd = PSECURITY_DESCRIPTOR::default();
+        // SAFETY: `wide` ends with a zero; the call allocates the descriptor.
+        unsafe { ConvertStringSecurityDescriptorToSecurityDescriptorW(windows::core::PCWSTR(wide.as_ptr()), SDDL_REVISION_1, &mut sd, None).unwrap() };
+        dacl_text(sd)
+    }
+
+    /// The access list of `sd` as SDDL. Frees `sd`.
+    #[cfg(windows)]
+    fn dacl_text(sd: windows::Win32::Security::PSECURITY_DESCRIPTOR) -> String {
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::{LocalFree, HLOCAL};
+        use windows::Win32::Security::Authorization::{ConvertSecurityDescriptorToStringSecurityDescriptorW, SDDL_REVISION_1};
+        use windows::Win32::Security::DACL_SECURITY_INFORMATION;
+        let mut text = PWSTR::null();
+        // SAFETY: Windows allocated the descriptor and allocates the string; both are freed with
+        // LocalFree.
+        unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut text, None).unwrap();
+            let out = text.to_string().unwrap();
+            let _ = LocalFree(Some(HLOCAL(text.0 as *mut core::ffi::c_void)));
+            let _ = LocalFree(Some(HLOCAL(sd.0)));
+            out
+        }
+    }
+
+    /// Opens the pipe as a client. Right after another client connected, the server may not have
+    /// made the next instance yet (ERROR_PIPE_BUSY, 231): retried for two seconds, as `exchange` does.
+    #[cfg(windows)]
+    fn open_pipe(name: &str) -> std::fs::File {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match std::fs::OpenOptions::new().read(true).write(true).open(name) {
+                Ok(f) => return f,
+                Err(e) if e.raw_os_error() == Some(231) && std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) => panic!("could not open {name}: {e}"),
+            }
+        }
+    }
+
+    /// The current user's SID as Windows' own whoami prints it, so the check of the access list does
+    /// not rest on the function that builds the list. The full path skips a whoami from Git.
+    #[cfg(windows)]
+    fn whoami_sid() -> String {
+        let exe = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\whoami.exe");
+        let out = std::process::Command::new(exe).args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
+        let line = String::from_utf8_lossy(&out.stdout).into_owned();
+        let sid = line.trim().rsplit(',').next().unwrap().trim_matches('"').to_owned();
+        assert!(out.status.success() && sid.starts_with("S-1-"), "whoami printed {line:?}");
+        sid
+    }
+
+    /// Reads a client handle until the server disconnects. A server that never answers or never
+    /// disconnects fails the test after `limit` instead of holding it forever.
+    #[cfg(windows)]
+    fn read_until_disconnect(mut pipe: std::fs::File, limit: Duration) -> String {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut out = Vec::new();
+            // The disconnect ends the read with an error; what arrived before it is in `out`.
+            let _ = pipe.read_to_end(&mut out);
+            let _ = tx.send(out);
+        });
+        let out = rx.recv_timeout(limit).unwrap_or_else(|_| panic!("the server did not answer and disconnect within {limit:?}"));
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
+    /// The named pipe the installed app uses: answers, errors, who may open it, and a client that
+    /// reads its answer late (the 0.3.0 fix: the server waits for the client before it
+    /// disconnects). The socket test's request that ends without a newline has no twin here: a
+    /// pipe client cannot close only its writing side.
     #[cfg(windows)]
     #[test]
     fn round_trip_over_the_pipe() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().to_path_buf();
         assert_eq!(send(&path, "x", &json!({})).unwrap_err().code, "app_not_running");
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        assert!(!app_running(&path));
+        let rt = Background(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()));
         let p2 = path.clone();
-        rt.spawn(async move { serve(&p2, echo()).await });
+        rt.0.as_ref().unwrap().spawn(async move { serve(&p2, echo()).await });
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !app_running(&path) {
             assert!(std::time::Instant::now() < deadline, "server did not start");
@@ -503,14 +607,25 @@ mod tests {
         }
         assert_eq!(send(&path, "x", &json!({"k": "v"})).unwrap(), json!({"op": "x", "args": {"k": "v"}}));
         assert_eq!(send(&path, "fail", &json!({})).unwrap_err().message, "Edits are off.");
+        // Another data folder has another pipe name, so this server does not answer for it.
+        let other = tempfile::tempdir().unwrap();
+        assert_eq!(send(other.path(), "x", &json!({})).unwrap_err().code, "app_not_running");
+        assert!(!app_running(other.path()));
+        // Only the current user may open the pipe, and nothing is inherited (the socket's 0600).
+        let name = imp::pipe_name(&path).unwrap();
+        let sid = whoami_sid();
+        let pipe = open_pipe(&name);
+        assert_eq!(as_windows_writes_it("D:P(A;;FA;;;S-1-5-18)"), "D:P(A;;FA;;;SY)");
+        assert_eq!(pipe_dacl(&pipe), as_windows_writes_it(&format!("D:P(A;;FA;;;{sid})")));
+        drop(pipe);
         // A slow reader: write the request, wait, then read the answer.
-        use std::io::{Read, Write};
-        let mut pipe = std::fs::OpenOptions::new().read(true).write(true).open(imp::pipe_name(&path).unwrap()).unwrap();
+        use std::io::Write;
+        let mut pipe = open_pipe(&name);
         pipe.write_all(&request_line("ping", &json!({}))).unwrap();
         std::thread::sleep(Duration::from_millis(500));
-        let mut out = Vec::new();
-        let _ = pipe.read_to_end(&mut out);
-        assert!(String::from_utf8_lossy(&out).contains("\"ok\":true"), "{}", String::from_utf8_lossy(&out));
-        rt.shutdown_background();
+        let out = read_until_disconnect(pipe, Duration::from_secs(10));
+        assert!(out.contains("\"ok\":true"), "{out}");
+        // The server still answers after a client that left without a request and a slow one.
+        assert!(app_running(&path));
     }
 }

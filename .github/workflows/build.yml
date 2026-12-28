@@ -96,8 +96,8 @@ jobs:
       # the Linux apt packages are for GTK/WebKit, PipeWire and X11/Wayland, and the build step below
       # compiles this same crate on this runner.
       - run: npm run build
-      # The time limit stops a hung test (the pipe test waits if the server never disconnects)
-      # from holding the runner for GitHub's default job limit (360 minutes). It is generous on
+      # The time limit stops a hung test from holding the runner for GitHub's default job limit
+      # (360 minutes). The pipe tests bound their own waits, so it is a backstop. It is generous on
       # purpose: a cold cache on a 4-vCPU runner is much slower than the 14-minute cold release
       # build on a 12-thread desktop, and rust-cache saves nothing after a failed run, so a limit
       # that is too tight would fail every following run as well. Tune it after the first CI runs.
