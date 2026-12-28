@@ -883,7 +883,8 @@ mod tests {
     }
 
     /// The whole path: MCP tool call → bridge → the app's write handler → settings and database.
-    #[cfg(unix)]
+    /// Over the named pipe on Windows and the socket elsewhere. The fixture's data folder is a
+    /// temporary one, so its pipe name is not the installed app's.
     #[test]
     fn writes_reach_the_running_app() {
         use crate::features::agent_bridge::{bridge, writes};
