@@ -558,6 +558,18 @@ mod tests {
         }
     }
 
+    /// The current user's SID as Windows' own whoami prints it, so the check of the access list does
+    /// not rest on the function that builds the list. The full path skips a whoami from Git.
+    #[cfg(windows)]
+    fn whoami_sid() -> String {
+        let exe = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\whoami.exe");
+        let out = std::process::Command::new(exe).args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
+        let line = String::from_utf8_lossy(&out.stdout).into_owned();
+        let sid = line.trim().rsplit(',').next().unwrap().trim_matches('"').to_owned();
+        assert!(out.status.success() && sid.starts_with("S-1-"), "whoami printed {line:?}");
+        sid
+    }
+
     /// Reads a client handle until the server disconnects. A server that never answers or never
     /// disconnects fails the test after `limit` instead of holding it forever.
     #[cfg(windows)]
@@ -601,7 +613,7 @@ mod tests {
         assert!(!app_running(other.path()));
         // Only the current user may open the pipe, and nothing is inherited (the socket's 0600).
         let name = imp::pipe_name(&path).unwrap();
-        let sid = name.strip_prefix(r"\\.\pipe\daytrace-agent-").and_then(|rest| rest.rsplit_once('-')).unwrap().0;
+        let sid = whoami_sid();
         let pipe = open_pipe(&name);
         assert_eq!(as_windows_writes_it("D:P(A;;FA;;;S-1-5-18)"), "D:P(A;;FA;;;SY)");
         assert_eq!(pipe_dacl(&pipe), as_windows_writes_it(&format!("D:P(A;;FA;;;{sid})")));
