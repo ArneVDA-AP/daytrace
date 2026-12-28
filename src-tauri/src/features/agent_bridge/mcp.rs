@@ -899,9 +899,19 @@ mod tests {
         }
         let app = st.clone();
         let handler: bridge::Handler = Arc::new(move |op, args| writes::handle(&app, op, args).map(|(v, _)| v));
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        // Stopped without waiting, also when an assertion fails: dropping a runtime waits for its
+        // blocking threads, and on Windows one of those can sit on a pipe that nobody reads.
+        struct Background(Option<tokio::runtime::Runtime>);
+        impl Drop for Background {
+            fn drop(&mut self) {
+                if let Some(rt) = self.0.take() {
+                    rt.shutdown_background();
+                }
+            }
+        }
+        let rt = Background(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()));
         let dir = f.dir.path().to_path_buf();
-        rt.spawn(async move { bridge::serve(&dir, handler).await });
+        rt.0.as_ref().unwrap().spawn(async move { bridge::serve(&dir, handler).await });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while !bridge::app_running(&s.source.data_dir) {
             assert!(std::time::Instant::now() < deadline, "bridge did not start");
@@ -931,7 +941,6 @@ mod tests {
         assert_eq!(r["structuredContent"]["message"], format!("Deleted activity {}", f.ids[1]));
         assert_eq!(call(&s, "get_activity_detail", json!({"record_id": f.ids[1]}))["isError"], true);
         assert_eq!(call(&s, "get_status", json!({}))["structuredContent"]["app_running"], true);
-        rt.shutdown_background();
     }
 
     /// A day with no card of its own that has time from a card running past 4 AM: `list_days`

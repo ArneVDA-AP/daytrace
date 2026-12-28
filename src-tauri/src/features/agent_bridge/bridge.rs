@@ -485,6 +485,20 @@ mod tests {
         rt.shutdown_background();
     }
 
+    /// The server's runtime, stopped without waiting when the test ends or fails. Dropping a
+    /// runtime waits for its blocking threads, and one of those can sit on a pipe whose client
+    /// never reads, which would hold a failed test forever.
+    #[cfg(windows)]
+    struct Background(Option<tokio::runtime::Runtime>);
+    #[cfg(windows)]
+    impl Drop for Background {
+        fn drop(&mut self) {
+            if let Some(rt) = self.0.take() {
+                rt.shutdown_background();
+            }
+        }
+    }
+
     /// The pipe's access list as SDDL, read through a client handle.
     #[cfg(windows)]
     fn pipe_dacl(pipe: &std::fs::File) -> String {
@@ -548,9 +562,9 @@ mod tests {
         let path = dir.path().to_path_buf();
         assert_eq!(send(&path, "x", &json!({})).unwrap_err().code, "app_not_running");
         assert!(!app_running(&path));
-        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let rt = Background(Some(tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap()));
         let p2 = path.clone();
-        rt.spawn(async move { serve(&p2, echo()).await });
+        rt.0.as_ref().unwrap().spawn(async move { serve(&p2, echo()).await });
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !app_running(&path) {
             assert!(std::time::Instant::now() < deadline, "server did not start");
@@ -577,6 +591,5 @@ mod tests {
         assert!(out.contains("\"ok\":true"), "{out}");
         // The server still answers after a client that left without a request and a slow one.
         assert!(app_running(&path));
-        rt.shutdown_background();
     }
 }
